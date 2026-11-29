@@ -30,6 +30,10 @@ def convert_objectid_to_str(document: Dict[str, Any]) -> Dict[str, Any]:
     return document
 
 
+# Fields a catalog row never shows: the file lists of a title
+META_PROJECTION = {"telegram": 0, "seasons": 0}
+
+
 class Database:
     def __init__(self, db_name: str = "dbFyvio"):
         self.db_uris = Telegram.DATABASE
@@ -1860,15 +1864,16 @@ class Database:
         absolute_episode: Optional[int] = None,
         tmdb_id: Optional[int] = None,
         media_type: Optional[str] = None,
+        projection: Optional[dict] = None,
     ) -> Optional[dict]:
 
         def _find_doc(col):
             if imdb_id:
-                return col.find_one({"imdb_id": imdb_id})
+                return col.find_one({"imdb_id": imdb_id}, projection)
             if kitsu_id is not None:
-                return col.find_one({"kitsu_id": int(kitsu_id)})
+                return col.find_one({"kitsu_id": int(kitsu_id)}, projection)
             if tmdb_id is not None:
-                return col.find_one({"tmdb_id": int(tmdb_id)})
+                return col.find_one({"tmdb_id": int(tmdb_id)}, projection)
             return None
 
         for db_idx in range(self.current_db_index, 0, -1):
@@ -1993,7 +1998,7 @@ class Database:
         document = await self.dbs[db_key][collection_name].find_one({"tmdb_id": int(tmdb_id)})
         return convert_objectid_to_str(document) if document else None
 
-    async def get_documents(self, refs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    async def get_documents(self, refs: List[Dict[str, Any]], projection: Optional[dict] = None) -> List[Dict[str, Any]]:
         if not refs:
             return []
 
@@ -2015,7 +2020,7 @@ class Database:
             if db_key not in self.dbs:
                 continue
             try:
-                cursor = self.dbs[db_key][collection_name].find({"tmdb_id": {"$in": ids}})
+                cursor = self.dbs[db_key][collection_name].find({"tmdb_id": {"$in": ids}}, projection)
                 async for document in cursor:
                     document = convert_objectid_to_str(document)
                     try:

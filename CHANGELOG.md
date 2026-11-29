@@ -5,6 +5,30 @@ Notable changes to this fork. Version numbers follow the upstream project,
 release here contains the upstream release of the same number plus the changes
 listed.
 
+## Unreleased
+
+Changes to the add-on for Stremio and Nuvio, after a comparison with the
+upstream add-on code.
+
+### Added
+
+- Streams carry `behaviorHints.bingeGroup`, so autoplay of the next episode
+  stays on the same quality and route (direct, proxy or Cloudflare), and
+  `behaviorHints.filename`, which subtitle add-ons use to match the release.
+
+### Changed
+
+- Catalog pages, the details page and the permission check no longer load
+  the file lists of every title they touch. A catalog row reads the title
+  data only; the details page reads the episodes without their files.
+- A search in Stremio or Nuvio asks the database only for the type of the
+  row it fills (films or series), so a page of results is a full page.
+- The preview picture cache, the stream title cache, the file reference cache
+  and the two caches of the usage statistics have a size limit. Before, they
+  grew for as long as the server ran.
+- The poster service template `{type}` receives `series` for series. Before,
+  it always received `movie`.
+
 ## 5.3.5
 
 The previous version published in this repository was 5.0.5.
@@ -15,6 +39,9 @@ The previous version published in this repository was 5.0.5.
   Cloudflare Worker streaming, users' own bots with helper bots, the stream
   formatter and the Render blueprint. See the upstream repository for its
   release notes.
+- Not taken from upstream: the Trending catalogs fed by TMDB, the search
+  inside custom catalogs, catalog links by `auto_` key, the Tag files button
+  and the donation entry in the stream list.
 
 ### Added
 

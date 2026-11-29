@@ -12,6 +12,7 @@ from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import UserNotParticipant
 
 from Backend import __version__, db
+from Backend.helper.database import META_PROJECTION
 from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
 from Backend.config import Telegram
@@ -347,7 +348,10 @@ def _parse_stremio_id(id: str):
 
 
 async def _title_allowed(imdb_id: str = None, token_data: dict = None, kitsu_id: int = None, tmdb_id: int = None, media_type: str = None) -> bool:
-    doc = await db.get_media_details(imdb_id=imdb_id, kitsu_id=kitsu_id, tmdb_id=tmdb_id, media_type=media_type)
+    doc = await db.get_media_details(
+        imdb_id=imdb_id, kitsu_id=kitsu_id, tmdb_id=tmdb_id, media_type=media_type,
+        projection={"visibility": 1, "allowed_tokens": 1},
+    )
     if not doc:
         return True
     return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], token_data)
@@ -456,7 +460,7 @@ def convert_to_stremio_meta(item: dict) -> dict:
         "id": imdb,
         "type": media_type,
         "name": _display_title(item),
-        "poster": _poster_url(imdb, item.get("poster")),
+        "poster": _poster_url(imdb, item.get("poster"), media_type),
         "logo": item.get("logo") or "",
         "year": _year_label(item) or item.get("release_year") or "",
         "releaseInfo": _year_label(item) or "",
@@ -1540,12 +1544,13 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
             ]
             visible_items.sort(key=catalog_sort_key, reverse=True)
             start = (page - 1) * PAGE_SIZE
-            items = await db.get_documents(visible_items[start:start + PAGE_SIZE])
+            items = await db.get_documents(visible_items[start:start + PAGE_SIZE], projection=META_PROJECTION)
             items = [it for it in items if _token_can_view(it.get("visibility") or "public", it.get("allowed_tokens") or [], token_data)]
         elif search_query:
             search_results = await db.search_documents(
                 query=search_query, page=page, page_size=PAGE_SIZE,
                 extra_filter=_merge_filters(_visibility_query(token_data), _not_exclusive_clause(allow_searchable=True)),
+                media_type="tv" if media_type == "series" else "movie",
             )
             all_items = search_results.get("results", [])
             db_media_type = "tv" if media_type == "series" else "movie"
@@ -1560,10 +1565,10 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 
             vis_filter = _merge_filters(_visibility_query(token_data), _not_exclusive_clause())
             if media_type == "movie":
-                data = await db.sort_movies(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter)
+                data = await db.sort_movies(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter, projection=META_PROJECTION)
                 items = data.get("movies", [])
             else:
-                data = await db.sort_tv_shows(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter)
+                data = await db.sort_tv_shows(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter, projection=META_PROJECTION)
                 items = data.get("tv_shows", [])
     except Exception:
         return {"metas": []}
@@ -1585,7 +1590,8 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
     tmdb_id = parsed["tmdb_id"]
 
     media = await db.get_media_details(
-        imdb_id=imdb_id, kitsu_id=kitsu_id, tmdb_id=tmdb_id, media_type=media_type
+        imdb_id=imdb_id, kitsu_id=kitsu_id, tmdb_id=tmdb_id, media_type=media_type,
+        projection={"telegram": 0, "seasons.episodes.telegram": 0},
     )
     if not media:
         fallback_meta = await _cached_external_meta(id, parsed, media_type)
@@ -1610,7 +1616,10 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
         "year": _year_label(media) or (str(media.get("release_year")) if media.get("release_year") else ""),
         "imdbRating": str(media.get("rating") or "") if media.get("rating") not in (None, "") else "",
         "genres": media.get("genres") or [],
-        "poster": _poster_url(media.get("imdb_id") or imdb_id, media.get("poster")),
+        "poster": _poster_url(
+            media.get("imdb_id") or imdb_id, media.get("poster"),
+            "series" if media.get("media_type") == "tv" else "movie",
+        ),
         "logo": media.get("logo") or "",
         "background": _abs_media_url(media.get("backdrop")),
         "imdb_id": media.get("imdb_id") or (id if not parsed["is_kitsu"] and not parsed.get("is_tmdb") else ""),
@@ -1737,6 +1746,20 @@ async def _kitsu_title_year(kitsu_id: int) -> tuple:
         return "", None
 
 
+# Autoplay of the next episode keeps the same quality and route (Cloudflare/Proxy/Direct)
+def _binge_group(quality: str, suffix: str = "") -> str:
+    route = suffix.strip("() ").lower()
+    return f"telegram-stremio-{quality}" + (f"-{route}" if route else "")
+
+
+# Hints for the player: the autoplay group, and the file name subtitle addons match on
+def _stream_hints(group: str, filename: str = "") -> dict:
+    hints = {"bingeGroup": group}
+    if filename:
+        hints["filename"] = filename
+    return hints
+
+
 def _streams_from_global_results(token: str, global_results: list) -> list:
     streams = []
     for r in global_results:
@@ -1758,8 +1781,10 @@ def _streams_from_global_results(token: str, global_results: list) -> list:
             if SettingsManager.current().cf_stream_mode == "cloudflare":
                 url = cf_url
             else:
-                streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name})
-        streams.append({"name": stream_name, "title": stream_title, "url": url, "size_bytes": size_bytes, "sort_name": sort_name})
+                streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
+                                "behaviorHints": _stream_hints(_binge_group(f"global-{r['quality']}", "(Cloudflare)"), r.get("title") or "")})
+        streams.append({"name": stream_name, "title": stream_title, "url": url, "size_bytes": size_bytes, "sort_name": sort_name,
+                        "behaviorHints": _stream_hints(_binge_group(f"global-{r['quality']}"), r.get("title") or "")})
     return streams
 
 
@@ -2062,7 +2087,8 @@ async def get_streams(
                         if label.lower() not in name.lower():
                             name = f"{name} {label}"
                     streams.append({"name": f"{name} {suffix}".strip(), "title": title, "url": url, "size_bytes": size_bytes,
-                                    "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name})
+                                    "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name,
+                                    "behaviorHints": _stream_hints(_binge_group(quality_str, suffix), filename)})
 
                 if cf_url:
                     add("" if cf_only else "(Cloudflare)", cf_url)

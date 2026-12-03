@@ -1012,7 +1012,7 @@ async def tools_gap_apply(payload: dict, _: bool = Depends(require_auth)):
 async def auth_exception_handler(request: Request, exc):
     # API / stream / WebDAV clients must receive a real 401, not an HTML login redirect.
     path = request.url.path or ""
-    if path.startswith(("/webdav", "/dl/", "/sub/", "/stremio/", "/api/", "/thumb/")):
+    if path.startswith(("/webdav", "/dl/", "/sub/", "/stremio/", "/api/", "/thumb/", "/stream/stats")):
         from fastapi.responses import JSONResponse
         detail = getattr(exc, "detail", "Unauthorized")
         headers = {}

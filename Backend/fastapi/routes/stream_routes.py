@@ -175,7 +175,7 @@ async def _lookup_title(stream_id_hash: str | None, fallback: str) -> str:
     return title or fallback
 
 
-#----- Enrich playback analytics without holding up the response body
+# Enrich playback analytics without holding up the response body
 def _stream_title_task(stream_id_hash: str | None, meta: dict) -> asyncio.Task[None] | None:
     if not stream_id_hash:
         return None

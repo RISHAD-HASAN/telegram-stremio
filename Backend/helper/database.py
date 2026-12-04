@@ -9,6 +9,7 @@ import motor.motor_asyncio
 from bson import ObjectId
 from pydantic import ValidationError
 from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import OperationFailure
 
 from Backend.config import Telegram
 from Backend.helper.encrypt import decode_string, encode_string
@@ -46,6 +47,7 @@ class Database:
         self.dbs: Dict[str, motor.motor_asyncio.AsyncIOMotorDatabase] = {}
 
         self.current_db_index = 1
+        self._warned_no_pipeline_updates = False
 
     async def connect(self):
         if len(self.db_uris) < 2:
@@ -2447,23 +2449,48 @@ class Database:
             return False
 
     async def update_token_usage(self, token: str, bytes_delta: int):
-        def bucket_update(bucket, period_key, date_format):
-            current_period = {"$dateToString": {"date": "$$NOW", "format": date_format, "timezone": "UTC"}}
+        now = datetime.now(timezone.utc)
+        periods = {"daily": ("date", now.strftime("%Y-%m-%d")), "monthly": ("month", now.strftime("%Y-%m"))}
+        tokens = self.dbs["tracking"]["api_tokens"]
+
+        def bucket_update(bucket):
+            period_key, current_period = periods[bucket]
             previous_bytes = {"$ifNull": [f"$usage.{bucket}.bytes", 0]}
             same_period = {"$eq": [f"$usage.{bucket}.{period_key}", current_period]}
             return {
-                period_key: current_period,
+                period_key: {"$literal": current_period},
                 "bytes": {"$add": [{"$cond": [same_period, previous_bytes, 0]}, bytes_delta]},
             }
 
         # Roll over and increment in a single update so concurrent reports cannot reset each other.
-        await self.dbs["tracking"]["api_tokens"].update_one(
+        try:
+            await tokens.update_one(
+                {"token": token},
+                [{"$set": {
+                    "usage.total_bytes": {"$add": [{"$ifNull": ["$usage.total_bytes", 0]}, bytes_delta]},
+                    "usage.daily": bucket_update("daily"),
+                    "usage.monthly": bucket_update("monthly"),
+                }}],
+            )
+            return
+        except OperationFailure as e:
+            # MongoDB older than 4.2 has no pipeline updates; count the slower way instead of not at all.
+            if not self._warned_no_pipeline_updates:
+                self._warned_no_pipeline_updates = True
+                LOGGER.warning(f"This MongoDB refused a pipeline update ({e}); usage is counted in separate steps.")
+
+        token_doc = await tokens.find_one({"token": token})
+        if not token_doc:
+            return
+        for bucket, (period_key, current_period) in periods.items():
+            if token_doc.get("usage", {}).get(bucket, {}).get(period_key) != current_period:
+                await tokens.update_one(
+                    {"token": token},
+                    {"$set": {f"usage.{bucket}": {period_key: current_period, "bytes": 0}}},
+                )
+        await tokens.update_one(
             {"token": token},
-            [{"$set": {
-                "usage.total_bytes": {"$add": [{"$ifNull": ["$usage.total_bytes", 0]}, bytes_delta]},
-                "usage.daily": bucket_update("daily", "date", "%Y-%m-%d"),
-                "usage.monthly": bucket_update("monthly", "month", "%Y-%m"),
-            }}],
+            {"$inc": {"usage.total_bytes": bytes_delta, "usage.daily.bytes": bytes_delta, "usage.monthly.bytes": bytes_delta}},
         )
 
     async def update_api_token_limits(self, token: str, daily_limit_gb: float, monthly_limit_gb: float) -> bool:
@@ -2612,9 +2639,20 @@ class Database:
                     activity["last_title_end_ts"] = {"$max": [end_ts, last_title_end]}
                 if user_name := record["user_name"]:
                     activity["name"] = {"$literal": user_name}
-                await self.dbs["tracking"]["user_activity"].update_one(
-                    {"_id": token}, [{"$set": activity}], upsert=True
-                )
+                try:
+                    await self.dbs["tracking"]["user_activity"].update_one(
+                        {"_id": token}, [{"$set": activity}], upsert=True
+                    )
+                except OperationFailure:
+                    # MongoDB older than 4.2: no pipeline updates, so write the plain fields.
+                    plain = {"last_active": datetime.fromtimestamp(end_ts, timezone.utc)}
+                    if record["title"]:
+                        plain["last_title"] = record["title"]
+                    if record["user_name"]:
+                        plain["name"] = record["user_name"]
+                    await self.dbs["tracking"]["user_activity"].update_one(
+                        {"_id": token}, {"$set": plain, "$inc": {"streams": 1}}, upsert=True
+                    )
         except Exception as e:
             LOGGER.warning(f"Stream analytics log failed: {e}")
 

@@ -476,6 +476,25 @@ def convert_to_stremio_meta(item: dict) -> dict:
     return meta
 
 
+NO_EPISODE_IMAGE = "https://raw.githubusercontent.com/weebzone/Colab-Tools/refs/heads/main/no_episode_backdrop.png"
+_AIR_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+# The stored air date of an episode, or None when there is none.
+# An invented date reads as a real one: Nuvio shows it on the episode and, when it is
+# recent, marks the next episode as newly released on every visit.
+def episode_air_date(episode: dict) -> Optional[str]:
+    value = str(episode.get("released") or episode.get("episode_released") or "").strip()
+    found = _AIR_DATE.match(value)
+    if not found:
+        return None
+    try:
+        datetime.strptime(found.group(0), "%Y-%m-%d")
+    except ValueError:
+        return None
+    return value
+
+
 # Format a movie release date as an ISO string, or None
 def format_released_date(media):
     year = media.get("release_year")
@@ -1439,13 +1458,27 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
         "focusGlowEnabled": True
     }
 
-    # Sanitize all collections to guarantee Nuvio never encounters a null catalogId:
+    # Nuvio looks every source up in the installed addon's manifest and shows
+    # "Addon not found" for one that is not there. Keep only the catalogs this
+    # token's manifest lists (a hidden catalog, or one that was never listed, goes).
+    listed = None
+    try:
+        manifest = await get_manifest(token, token_data or {})
+        listed = {(c.get("type"), c.get("id")) for c in manifest.get("catalogs") or []}
+    except Exception as e:
+        LOGGER.warning(f"[NUVIO] could not read the catalog list for the collection: {e}")
+
+    def _in_manifest(source: dict) -> bool:
+        return bool(source.get("catalogId")) and (
+            listed is None or (source.get("type"), source.get("catalogId")) in listed
+        )
+
     def _sanitize_collection(coll: dict) -> dict:
         cleaned_folders = []
         for f in coll.get("folders") or []:
             sources = [
                 s for s in (f.get("sources") or [])
-                if s.get("provider") == "addon" and s.get("catalogId")
+                if s.get("provider") == "addon" and _in_manifest(s)
             ]
             if not sources:
                 continue
@@ -1453,7 +1486,7 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
             folder_copy["sources"] = sources
             folder_copy["catalogSources"] = [
                 cs for cs in (f.get("catalogSources") or [])
-                if cs.get("catalogId")
+                if _in_manifest(cs)
             ]
             cleaned_folders.append(folder_copy)
         coll_copy = dict(coll)
@@ -1637,8 +1670,9 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
             meta_obj["released"] = released_date
 
     if media_type == "series":
-        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
         videos = []
+        # An episode without a still of its own shows the series' picture
+        series_image = meta_obj.get("background") or NO_EPISODE_IMAGE
         seasons = media.get("seasons") or []
 
         def _snum(s):
@@ -1673,7 +1707,7 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
                     or episode.get("episode_title")
                     or (f"E{e_num:02d}" if s_num != 0 else f"Combined {e_num}")
                 )
-                videos.append({
+                video = {
                     "id": episode_id,
                     "title": ep_title,
                     "season": s_num,
@@ -1683,12 +1717,15 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
                         or episode.get("episode_overview")
                         or "No description available for this episode yet."
                     ),
-                    "released": episode.get("released") or episode.get("episode_released") or yesterday,
                     "thumbnail": _abs_media_url(
                         episode.get("episode_backdrop") or episode.get("thumbnail")
-                    ) or "https://raw.githubusercontent.com/weebzone/Colab-Tools/refs/heads/main/no_episode_backdrop.png",
+                    ) or series_image,
                     "imdb_id": episode.get("imdb_id") or media.get("imdb_id") or ("" if parsed.get("is_tmdb") or parsed["is_kitsu"] else id),
-                })
+                }
+                air_date = episode_air_date(episode)
+                if air_date:
+                    video["released"] = air_date
+                videos.append(video)
         meta_obj["videos"] = videos
         if not videos:
             LOGGER.warning(f"[META] series {id} has no episode entries in DB")

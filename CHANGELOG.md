@@ -56,6 +56,20 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 
 ### Fixed
 
+- Found by comparing the add-on's answers with what the Nuvio app reads
+  (`tests/test_nuvio_client.py`):
+  - An episode without a known air date was sent with yesterday's date.
+    Nuvio showed that date on the episode and, once the previous episode was
+    watched more than a day ago, marked the next one "New episode" in
+    Continue Watching. Such an episode is now sent without a date.
+  - An episode without a still of its own was sent with a "no image"
+    placeholder, which Nuvio also used for its Continue Watching card. It
+    now gets the picture of the series; the placeholder remains for a series
+    that has none.
+  - The Nuvio collection files named catalogs that the add-on does not list:
+    "Trending Now", and any catalog hidden on the Catalogs page or for the
+    token. Nuvio opens such a folder tab with "Addon not found". A
+    collection file now names only catalogs of the token's manifest.
 - Rescan Metadata read the number in a TMDb movie link as a series number
   when the entry was a series, and the other way round, and answered "No
   matches found." The link is now looked up as the page it names.

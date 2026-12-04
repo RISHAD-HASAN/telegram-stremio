@@ -8,7 +8,27 @@ listed.
 ## Unreleased
 
 Changes to the add-on for Stremio and Nuvio, after a comparison with the
-upstream add-on code, and to Rescan Metadata.
+upstream add-on code, to Rescan Metadata, and a review of upstream and its
+451 forks for work published after 5.3.5.
+
+### From forks
+
+- Playback, from the fork of Aravind Sivan (`aravindsivan-dev`), four commits
+  kept under his name: every piece read from Telegram is checked for its
+  length; a refreshed file reference must still point at the same file;
+  pieces read in the last 45 seconds are reused (up to 64 MiB), so
+  overlapping seeks of a player do not fetch them twice; a `HEAD` request is
+  answered without opening a stream; the title lookup no longer delays the
+  first bytes; a split upload that is a Matroska or WebM video is announced
+  as video, not as an archive part; the dashboard shows playback through a
+  Cloudflare Worker; a usage limit counts only the current day or month.
+- Settings > Cloudflare has a Test connection button, from the fork of
+  `micasa96`: one signed request tells whether the Worker answers and
+  accepts the secret. Nothing is saved.
+- Not taken: upstream commit 43ec937 ("Prioritize Cinemeta for episode
+  metadata retrieval"). In this code it gave a sequel listed under its own
+  name the title and thumbnail of the same episode number of season 1
+  (12 of 30 live lookups, see `tests/test_sequel_entries.py`).
 
 ### Added
 
@@ -42,6 +62,16 @@ upstream add-on code, and to Rescan Metadata.
 - Stopping the server with Ctrl+C ended in a `CancelledError` traceback and
   left the Telegram clients and the database connection open. The web server
   now stops first, then every Telegram client, then the remaining tasks.
+- A helper bot that Telegram refused at start-up stopped the whole server
+  with `TypeError: cannot unpack non-iterable NoneType object` (upstream
+  issue 164). The bot is now left out and the others carry on.
+- A request that never played (a `HEAD`, or a player that dropped the
+  connection before the first bytes) stayed counted as a running stream on
+  its bot, still so after two minutes in a test. The least busy bot is
+  chosen by that count.
+- Two usage reports at a change of day could reset each other's count. The
+  rollover and the count are now one database update; a MongoDB older than
+  4.2, which cannot do that, falls back to the separate steps.
 
 ## 5.3.5
 

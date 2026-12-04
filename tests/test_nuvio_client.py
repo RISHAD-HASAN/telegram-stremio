@@ -6,6 +6,8 @@ Each rule below comes from the Nuvio source (NuvioMedia/NuvioDesktop, branch Dev
     and after the previous episode was watched makes the next episode "New episode".
   * features/watchprogress/WatchProgressModels.kt: the next episode's "thumbnail" is
     the picture of its Continue Watching card.
+  * features/home/HomeCatalogDefinitions.kt: every catalog of the manifest without a
+    required extra is a home row, titled "<catalog name> - <type>".
   * features/collection/CollectionCatalogResolver.kt: a collection source is looked up
     by catalog id and type in the addon's manifest; one not found is an error tab.
 """
@@ -44,6 +46,39 @@ async def videos_of(library, media):
     library.get_media_details.return_value = media
     answer = await sr.get_meta("abc", "series", "tt0000201", token_data=dict(TOKEN))
     return answer["meta"]["videos"]
+
+
+# Home rows
+
+async def test_the_home_rows_say_whose_library_they_are(library):
+    """Nuvio titles a row "<catalog name> - Movie"; the addon's name is not in it."""
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    assert [(c["type"], c["id"], c["name"]) for c in manifest["catalogs"]] == [
+        ("movie", "latest_movies", "Telegram Recently Added"),
+        ("movie", "top_movies", "Telegram Popular"),
+        ("series", "latest_series", "Telegram Recently Added"),
+        ("series", "top_series", "Telegram Popular"),
+    ]
+
+
+async def test_every_home_row_can_be_shown_without_a_search_or_a_genre(library):
+    """Nuvio leaves a catalog with a required extra off the home screen."""
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    for catalog in manifest["catalogs"]:
+        assert not any(extra.get("isRequired") for extra in catalog["extra"])
+        assert "skip" in [extra["name"] for extra in catalog["extra"]]
+
+
+async def test_a_catalog_of_your_own_keeps_its_name(library):
+    library.get_custom_catalogs.return_value = [
+        {"_id": "n1", "name": "Netflix", "items": [{"media_type": "movie"}]},
+    ]
+
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    assert ("movie", "custom_n1", "Netflix") in [(c["type"], c["id"], c["name"]) for c in manifest["catalogs"]]
 
 
 # Air dates

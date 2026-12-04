@@ -53,6 +53,10 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   grew for as long as the server ran.
 - The poster service template `{type}` receives `series` for series. Before,
   it always received `movie`.
+- The four built-in catalogs are named "Telegram Recently Added" and
+  "Telegram Popular". Nuvio and Stremio title a home row with the catalog
+  name and the type only ("Popular - Movie"), which did not tell the rows of
+  this add-on from those of another. The catalog IDs are unchanged.
 
 ### Fixed
 

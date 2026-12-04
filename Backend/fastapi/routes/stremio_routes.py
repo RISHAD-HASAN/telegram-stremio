@@ -596,11 +596,13 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
         catalogs = []
     else:
         resources = ["catalog", "meta", "stream", "subtitles"]
+        # Nuvio and Stremio title a home row "<catalog name> - Movie" without the addon's
+        # name, so the name says whose library it is ("Popular - Movie" is also Cinemeta's).
         catalogs = [
             {
                 "type": "movie",
                 "id": "latest_movies",
-                "name": "Recently Added",
+                "name": f"{ADDON_NAME} Recently Added",
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"}
@@ -610,7 +612,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "movie",
                 "id": "top_movies",
-                "name": "Popular",
+                "name": f"{ADDON_NAME} Popular",
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"},
@@ -621,7 +623,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "series",
                 "id": "latest_series",
-                "name": "Recently Added",
+                "name": f"{ADDON_NAME} Recently Added",
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"}
@@ -631,7 +633,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "series",
                 "id": "top_series",
-                "name": "Popular",
+                "name": f"{ADDON_NAME} Popular",
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"},

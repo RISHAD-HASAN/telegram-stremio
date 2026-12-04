@@ -54,6 +54,11 @@ async def reload_helpers() -> int:
     return len(helpers)
 
 
+# Helper bots and users' own bots that are started, for shutdown
+def running_clients() -> list:
+    return helpers + [client for pool in _pools.values() for client in pool.values()]
+
+
 def active(token_data: dict) -> bool:
     own = token_data.get("own_bots") or {}
     return bool(helpers and own.get("bots") and own.get("channel"))

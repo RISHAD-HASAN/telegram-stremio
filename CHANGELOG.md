@@ -39,6 +39,9 @@ upstream add-on code, and to Rescan Metadata.
 - Rescan Metadata read the number in a TMDb movie link as a series number
   when the entry was a series, and the other way round, and answered "No
   matches found." The link is now looked up as the page it names.
+- Stopping the server with Ctrl+C ended in a `CancelledError` traceback and
+  left the Telegram clients and the database connection open. The web server
+  now stops first, then every Telegram client, then the remaining tasks.
 
 ## 5.3.5
 

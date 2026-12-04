@@ -13,7 +13,7 @@ from Backend.fastapi import server
 from Backend.fastapi.main import app
 from Backend.helper import subscription_task_manager
 from Backend.helper.link_checker import DeadLinkChecker
-from Backend.helper.own_bots import reload_helpers, sweep_copies, warm_pools
+from Backend.helper.own_bots import reload_helpers, running_clients, sweep_copies, warm_pools
 from Backend.helper.passwords import verify_password
 from Backend.helper.pinger import ping
 from Backend.helper.pyro import restart_notification, setup_bot_commands
@@ -44,9 +44,17 @@ def _asyncio_exception_handler(loop, context):
 
 loop.set_exception_handler(_asyncio_exception_handler)
 
+# The web server's task, kept so that shutdown can wait for it
+server_task = None
+
+# Longest wait for the web server, and for one Telegram client, at shutdown
+SERVER_STOP_SECONDS = 8
+CLIENT_STOP_SECONDS = 15
+
 
 # Boot every subsystem then idle the bot
 async def start_services():
+    global server_task
     try:
         LOGGER.info(f"Initializing Telegram Stremio v-{__version__}")
         await asyncio.sleep(1.2)
@@ -101,7 +109,7 @@ async def start_services():
 
         LOGGER.info('Initializing Telegram Stremio Web Server...')
         await restart_notification()
-        loop.create_task(server.serve())
+        server_task = loop.create_task(server.serve())
         loop.create_task(ping())
 
         link_checker_task = DeadLinkChecker(db, app, check_interval_hours=24)
@@ -115,19 +123,41 @@ async def start_services():
         LOGGER.error("Error during startup:\n" + format_exc())
 
 
-# Cancel pending tasks and shut clients down
+# Every Telegram client that is connected, each one once
+def _connected_clients() -> list:
+    found = {}
+    for client in [StreamBot, botmod.Userbot, *botmod.multi_clients.values(), *running_clients()]:
+        if client is not None and getattr(client, "is_connected", False):
+            found[id(client)] = client
+    return list(found.values())
+
+
+# A client that fails or hangs must not keep the others from stopping
+async def _stop_client(client) -> None:
+    try:
+        await asyncio.wait_for(client.stop(), CLIENT_STOP_SECONDS)
+    except (Exception, asyncio.CancelledError) as e:
+        LOGGER.warning(f"Telegram client '{getattr(client, 'name', '?')}' did not stop cleanly: {e!r}")
+
+
+# Web server, then the Telegram clients, then the remaining tasks, then the database
 async def stop_services():
     try:
         LOGGER.info("Stopping services...")
+
+        # The web server first, so that no request uses a client that is closing
+        if server_task is not None and not server_task.done():
+            server.should_exit = True
+            await asyncio.wait({server_task}, timeout=SERVER_STOP_SECONDS)
+
+        # The clients while their own worker tasks still run: pyrogram waits
+        # for those workers when it stops, and fails if they were cancelled
+        await asyncio.gather(*(_stop_client(c) for c in _connected_clients()))
 
         pending_tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         for task in pending_tasks:
             task.cancel()
         await asyncio.gather(*pending_tasks, return_exceptions=True)
-
-        await StreamBot.stop()
-        if botmod.Userbot is not None:
-            await botmod.Userbot.stop()
 
         await db.disconnect()
         LOGGER.info("Services stopped successfully.")

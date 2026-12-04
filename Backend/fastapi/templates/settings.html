@@ -218,6 +218,18 @@
                 </span>
             </label>
         </div>
+        <div style="margin-top:1.25rem">
+            <label class="s-label" for="catalog_name">Catalog Name</label>
+            <input type="text" id="catalog_name" class="s-input" maxlength="40"
+                value="{{ settings.catalog_name }}" autocomplete="off" spellcheck="false"
+                placeholder="Telegram Recently Added">
+            <p style="font-size:0.8rem;color:var(--text-sec);margin-top:0.4rem">
+                The name of your library's catalog in Stremio and Nuvio, for films and for series.
+                The rating-sorted catalog gets the same name followed by "Popular".
+                Empty: "Telegram Recently Added" and "Telegram Popular".
+                Refresh the add-on in the app after a change.
+            </p>
+        </div>
     </div>
 
     <!-- ── Authentication ──────────────────────────────────────────────── -->
@@ -1792,6 +1804,7 @@ async function saveSettings() {
         replace_mode:                  document.getElementById('replace_mode').checked,
         duplicate_protection:          document.getElementById('duplicate_protection').checked,
         hide_catalog:                  document.getElementById('hide_catalog').checked,
+        catalog_name:                  document.getElementById('catalog_name').value.trim(),
         admin_username:                document.getElementById('admin_username').value.trim(),
         admin_password:                document.getElementById('admin_password').value,  // blank = keep
         session_secret:                document.getElementById('session_secret').value,  // blank = keep
@@ -1946,6 +1959,7 @@ function renderSettings(s) {
     document.getElementById('duplicate_protection').checked = !!s.duplicate_protection;
     toggleDuplicateProtection();
     document.getElementById('hide_catalog').checked = !!s.hide_catalog;
+    document.getElementById('catalog_name').value = s.catalog_name || '';
     document.getElementById('subscription').checked = !!s.subscription;
     document.getElementById('show_proxy_and_non_proxy_both').checked = !!s.show_proxy_and_non_proxy_both;
     document.getElementById('global_search').checked = !!s.global_search;

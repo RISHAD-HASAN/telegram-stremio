@@ -62,6 +62,73 @@ async def test_the_home_rows_say_whose_library_they_are(library):
     ]
 
 
+@pytest.fixture
+def named(monkeypatch):
+    """Sets Settings > Catalog Name for one test."""
+    def set_name(value):
+        data = SettingsManager.current().to_dict()
+        data["catalog_name"] = value
+        monkeypatch.setattr(SettingsManager, "_current", Settings(data))
+    return set_name
+
+
+async def test_a_name_of_your_own_is_the_catalog_for_films_and_for_series(library, named):
+    named("RISHAD'S ANIME DUMP")
+
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    assert [(c["type"], c["id"], c["name"]) for c in manifest["catalogs"]] == [
+        ("movie", "latest_movies", "RISHAD'S ANIME DUMP"),
+        ("movie", "top_movies", "RISHAD'S ANIME DUMP Popular"),
+        ("series", "latest_series", "RISHAD'S ANIME DUMP"),
+        ("series", "top_series", "RISHAD'S ANIME DUMP Popular"),
+    ]
+    assert manifest["name"] == "Telegram"
+    assert manifest["id"] == "telegram.media.abcdefgh"
+
+
+@pytest.mark.parametrize("stored", ["", "   ", None, 7])
+async def test_without_a_name_of_your_own_the_built_in_names_stay(library, named, stored):
+    named(stored)
+
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    assert [c["name"] for c in manifest["catalogs"]][:2] == ["Telegram Recently Added", "Telegram Popular"]
+
+
+async def test_a_name_of_your_own_is_one_short_line(library, named):
+    named("  My\n  library \t" + "x" * 80)
+
+    manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))
+
+    assert manifest["catalogs"][0]["name"] == "My library " + "x" * 29
+    assert len(manifest["catalogs"][0]["name"]) == 40
+
+
+async def test_the_settings_page_stores_the_name_as_one_short_line(monkeypatch):
+    import Backend.fastapi.routes.api_routes as api
+
+    saved = {}
+
+    async def update(db, values):
+        saved.update(values)
+        return {}
+
+    monkeypatch.setattr(api.SettingsManager, "update", update)
+
+    await api.update_settings_api({"catalog_name": "  RISHAD'S   ANIME DUMP \n"})
+
+    assert saved == {"catalog_name": "RISHAD'S ANIME DUMP"}
+
+
+async def test_a_name_of_your_own_does_not_change_the_collection_files(library, named):
+    before = await sr.build_nuvio_collection_data(TOKEN["token"], "full", dict(TOKEN))
+    named("RISHAD'S ANIME DUMP")
+
+    assert await sr.build_nuvio_collection_data(TOKEN["token"], "full", dict(TOKEN)) == before
+    assert before
+
+
 async def test_every_home_row_can_be_shown_without_a_search_or_a_genre(library):
     """Nuvio leaves a catalog with a required extra off the home screen."""
     manifest = await sr.get_manifest(TOKEN["token"], dict(TOKEN))

@@ -13,6 +13,8 @@ _DEFAULTS: Dict[str, Any] = {
     "replace_mode": False,
     "duplicate_protection": True,
     "hide_catalog": False,
+    # Name of the library's catalog in Stremio and Nuvio. Empty: the built-in names.
+    "catalog_name": "",
     "auth_channels": [],
     "tmdb_api": "",
     "tvdb_api": "",
@@ -72,6 +74,16 @@ _DEFAULTS: Dict[str, Any] = {
 }
 
 
+CATALOG_NAME_MAX = 40
+
+
+# One line of text, at most CATALOG_NAME_MAX characters: the apps show it as a row title.
+def clean_catalog_name(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:CATALOG_NAME_MAX].strip()
+
+
 # Read legacy Telegram config env values; used only on FIRST startup
 def _seed_from_env() -> Dict[str, Any]:
     seed = dict(_DEFAULTS)
@@ -121,6 +133,10 @@ class Settings:
     @property
     def hide_catalog(self) -> bool:
         return bool(self._d["hide_catalog"])
+
+    @property
+    def catalog_name(self) -> str:
+        return clean_catalog_name(self._d.get("catalog_name"))
 
     @property
     def subscription(self) -> bool:

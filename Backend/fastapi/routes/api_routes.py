@@ -65,7 +65,7 @@ from Backend.helper.session_auth import (
     submit_code,
     submit_password,
 )
-from Backend.helper.settings_manager import SettingsManager
+from Backend.helper.settings_manager import SettingsManager, clean_catalog_name
 from Backend.helper.split_files import strip_part_suffix
 from Backend.helper.subtitles import (
     list_languages,
@@ -1850,6 +1850,9 @@ async def update_settings_api(payload: dict) -> dict:
 
     if "default_streaming" in payload and payload["default_streaming"] not in ("bots", "userbot"):
         raise HTTPException(status_code=400, detail="default_streaming must be 'bots' or 'userbot'")
+
+    if "catalog_name" in payload:
+        payload["catalog_name"] = clean_catalog_name(payload["catalog_name"])
 
     if "rpdb_api_key" in payload:
         payload["rpdb_api_key"] = str(payload["rpdb_api_key"] or "").strip()

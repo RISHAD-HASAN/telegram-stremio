@@ -40,6 +40,12 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 - Streams carry `behaviorHints.bingeGroup`, so autoplay of the next episode
   stays on the same quality and route (direct, proxy or Cloudflare), and
   `behaviorHints.filename`, which subtitle add-ons use to match the release.
+- Settings > Catalog Name: a name of your own for the library's catalog in
+  Stremio and Nuvio (at most 40 characters). The catalog of the newest
+  uploads carries that name for films and for series; the rating-sorted
+  catalog carries the name followed by "Popular". Empty keeps the built-in
+  names. The catalog IDs do not change, so the row order and the hidden rows
+  set in the app stay as they are.
 
 ### Changed
 

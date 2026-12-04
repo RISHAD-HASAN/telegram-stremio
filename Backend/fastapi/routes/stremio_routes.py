@@ -588,6 +588,17 @@ def stream_res_label(stream_name: str) -> str:
     )
 
 
+# Names of the two built-in catalogs: (newest first, best rated first).
+# Nuvio and Stremio title a home row "<catalog name> - Movie" without the addon's name,
+# so the name says whose library it is ("Popular - Movie" is also Cinemeta's). With a
+# name of the admin's own (Settings > Catalog Name) the first catalog is that name alone.
+def library_catalog_names() -> tuple[str, str]:
+    own = SettingsManager.current().catalog_name
+    if own:
+        return own, f"{own} Popular"
+    return f"{ADDON_NAME} Recently Added", f"{ADDON_NAME} Popular"
+
+
 # Manifest describing the addon's catalogs/resources for this token
 @router.get("/{token}/manifest.json")
 async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
@@ -596,13 +607,12 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
         catalogs = []
     else:
         resources = ["catalog", "meta", "stream", "subtitles"]
-        # Nuvio and Stremio title a home row "<catalog name> - Movie" without the addon's
-        # name, so the name says whose library it is ("Popular - Movie" is also Cinemeta's).
+        latest_name, top_name = library_catalog_names()
         catalogs = [
             {
                 "type": "movie",
                 "id": "latest_movies",
-                "name": f"{ADDON_NAME} Recently Added",
+                "name": latest_name,
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"}
@@ -612,7 +622,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "movie",
                 "id": "top_movies",
-                "name": f"{ADDON_NAME} Popular",
+                "name": top_name,
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"},
@@ -623,7 +633,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "series",
                 "id": "latest_series",
-                "name": f"{ADDON_NAME} Recently Added",
+                "name": latest_name,
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"}
@@ -633,7 +643,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
             {
                 "type": "series",
                 "id": "top_series",
-                "name": f"{ADDON_NAME} Popular",
+                "name": top_name,
                 "extra": [
                     {"name": "genre", "isRequired": False, "options": GENRES},
                     {"name": "skip"},

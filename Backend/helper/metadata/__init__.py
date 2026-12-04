@@ -20,6 +20,7 @@ from Backend.helper.metadata.common import (
     resolve_cover_url,
 )
 from Backend.helper.metadata.entry import (
+    adopt_other_kind_metadata,
     build_id_link,
     caption_with_id,
     fetch_selected_movie_metadata,
@@ -27,6 +28,7 @@ from Backend.helper.metadata.entry import (
     metadata,
     search_any_candidates,
     search_movie_candidates,
+    search_rescan_candidates,
     search_tv_candidates,
 )
 from Backend.helper.metadata.parse import analyze_metadata_failure, parse_media_name
@@ -39,6 +41,7 @@ from Backend.helper.metadata.resolvers import (
 __all__ = [
     "COMBINED_EPISODE_BASE",
     "COMBINED_SEASON",
+    "adopt_other_kind_metadata",
     "analyze_metadata_failure",
     "build_id_link",
     "caption_with_id",
@@ -55,6 +58,7 @@ __all__ = [
     "resolve_cover_url",
     "search_any_candidates",
     "search_movie_candidates",
+    "search_rescan_candidates",
     "search_tv_candidates",
     "tmdb_api_key",
 ]

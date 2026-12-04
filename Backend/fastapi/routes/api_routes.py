@@ -44,14 +44,14 @@ from Backend.helper.requests_manager import (
     submit_request,
 )
 from Backend.helper.metadata import (
+    adopt_other_kind_metadata,
     extract_default_id,
     fetch_selected_movie_metadata,
     fetch_selected_tv_metadata,
     gradient_cover_path,
     resolve_cover_url,
     search_any_candidates,
-    search_movie_candidates,
-    search_tv_candidates,
+    search_rescan_candidates,
 )
 from Backend.helper.passwords import hash_password, verify_password
 from Backend.helper.pyro import get_readable_file_size, get_readable_time
@@ -982,43 +982,66 @@ async def link_token_user_api(token: str, user_id: int) -> dict:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# Rescan: search TMDB candidates for a title
+_KIND_WORDS = {"movie": "movie", "tv": "series"}
+
+
+# Rescan: candidates for a title, or the one page a pasted IMDb / TMDB link names
 async def search_media_rescan_api(media_type: str, query: str, year: int | None = None):
     query = (query or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="query is required.")
-
-    if media_type == "movie":
-        results = await search_movie_candidates(query=query, year=year)
-    elif media_type == "tv":
-        results = await search_tv_candidates(query=query)
-    else:
+    if media_type not in _KIND_WORDS:
         raise HTTPException(status_code=400, detail="Invalid media_type.")
 
-    return {"results": results}
+    results = await search_rescan_candidates(query, media_type, year)
+    # A link can name a page of the other kind; the page then only lends its title and artwork
+    for item in results:
+        item["cross_type"] = item.get("media_type") in _KIND_WORDS and item["media_type"] != media_type
+
+    note = None
+    link_id = extract_default_id(query)
+    if not results and link_id:
+        if link_id.startswith("tt"):
+            note = "Nothing was found for this IMDb id. Check the link."
+        else:
+            note = "Nothing was found for this TMDB link. Check the link and the TMDB API key in Settings."
+    return {"results": results, "note": note}
 
 
 async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index: int, media_type: str):
     tmdb_id = _require_tmdb_id(tmdb_id)
     body = await request.json()
     selected_id = str(body.get("selected_id") or "").strip()
+    # Kind of the selected page; only differs from the entry's kind for a pasted link
+    selected_type = str(body.get("selected_type") or media_type).strip().lower()
 
     if not selected_id:
         raise HTTPException(status_code=400, detail="selected_id is required.")
+    if media_type not in _KIND_WORDS:
+        raise HTTPException(status_code=400, detail="Invalid media_type.")
+    if selected_type not in _KIND_WORDS:
+        raise HTTPException(status_code=400, detail="Invalid selected_type.")
 
     current_doc = await db.get_document(media_type, tmdb_id, db_index)
     if not current_doc:
         raise HTTPException(status_code=404, detail="Media not found.")
 
-    if media_type == "movie":
+    if selected_type == "movie":
         metadata = await fetch_selected_movie_metadata(selected_id)
-    elif media_type == "tv":
-        metadata = await fetch_selected_tv_metadata(selected_id)
     else:
-        raise HTTPException(status_code=400, detail="Invalid media_type.")
+        metadata = await fetch_selected_tv_metadata(selected_id)
 
     if not metadata:
         raise HTTPException(status_code=404, detail="Unable to fetch metadata for selected item.")
+
+    message = "Metadata rescanned successfully."
+    if selected_type != media_type:
+        metadata = adopt_other_kind_metadata(metadata, selected_type, media_type)
+        kept = "Episodes" if media_type == "tv" else "Files"
+        message = (
+            f"Title, artwork and description taken from the {_KIND_WORDS[selected_type]} page. "
+            f"{kept} were kept."
+        )
 
     updated_doc = await db.replace_media_metadata(
         media_type=media_type,
@@ -1032,7 +1055,7 @@ async def apply_media_rescan_api(request: Request, tmdb_id: str | int, db_index:
 
     return {
         "success": True,
-        "message": "Metadata rescanned successfully.",
+        "message": message,
         "redirect_tmdb_id": updated_doc.get("tmdb_id"),
         "db_index": updated_doc.get("db_index", db_index),
         "media_type": media_type,

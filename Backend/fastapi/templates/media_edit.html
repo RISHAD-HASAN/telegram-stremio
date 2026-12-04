@@ -328,7 +328,7 @@
                 id="rescan-query"
                 type="text"
                 class="field-input"
-                placeholder="Title (with or without year), IMDb id/link, or TMDB id/link..."
+                placeholder="Title (with or without year), IMDb id/link, or TMDB link..."
                 value="{{ media_details.title if media_details else '' }}"
             >
             <button type="button" class="btn-ui btn-primary" onclick="searchRescanCandidates()">
@@ -347,6 +347,7 @@
                     <h4 id="rescan-preview-title" class="text-text font-semibold text-lg"></h4>
                     <p id="rescan-preview-subtitle" class="muted text-sm mt-1"></p>
                     <p id="rescan-preview-ids" class="muted text-xs mt-2 break-all"></p>
+                    <p id="rescan-preview-note" class="text-sm mt-3 hidden"></p>
                 </div>
             </div>
 
@@ -901,7 +902,22 @@
         document.getElementById('rescan-preview-subtitle').textContent = `${item.subtitle || 'Match'}${item.year ? ` • ${item.year}` : ''}`;
         document.getElementById('rescan-preview-ids').textContent = `IMDb: ${item.imdb_id || 'N/A'} • TMDb: ${item.tmdb_id || 'N/A'}`;
         document.getElementById('rescan-preview-poster').src = item.poster || '/static/placeholder.svg';
+        const note = document.getElementById('rescan-preview-note');
+        note.textContent = item.cross_type ? crossTypeNote(item) : '';
+        note.classList.toggle('hidden', !item.cross_type);
         document.getElementById('rescan-preview').classList.remove('hidden');
+    }
+
+    // A pasted link can name a page of the other kind (a movie page for a series entry)
+    function kindWord(type) {
+        return type === 'movie' ? 'movie' : 'series';
+    }
+
+    function crossTypeNote(item) {
+        const kept = mediaType === 'tv' ? 'episodes' : 'files';
+        return `This link is a ${kindWord(item.media_type)} page and this entry is a ${kindWord(mediaType)}. `
+            + `Only the title, artwork and description are taken. The ${kept} stay as they are, `
+            + `and the entry gets a local id in place of the IMDb / TMDb one.`;
     }
 
     async function searchRescanCandidates() {
@@ -942,7 +958,7 @@
             latestRescanResults = results;
 
             if (!results.length) {
-                setRescanState('No matches found.', true);
+                setRescanState(data.note || 'No matches found.', true);
                 return;
             }
 
@@ -966,6 +982,7 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <h4 class="text-text font-semibold text-base sm:text-lg">${escapeHtml(item.title || 'Unknown title')}</h4>
                                 <span class="pill">${escapeHtml(item.year || '—')}</span>
+                                ${item.cross_type ? `<span class="pill">${escapeHtml(kindWord(item.media_type))} page</span>` : ''}
                             </div>
                             <p class="muted text-sm mt-2">${escapeHtml(item.subtitle || '')}</p>
                             <p class="muted text-xs mt-2 break-all">
@@ -1000,7 +1017,8 @@
             return;
         }
 
-        if (!confirm(`Replace current metadata with "${selectedRescanMatch.title}"?\n\nExisting Telegram files will stay safe.`)) {
+        const crossNote = selectedRescanMatch.cross_type ? `\n\n${crossTypeNote(selectedRescanMatch)}` : '';
+        if (!confirm(`Replace current metadata with "${selectedRescanMatch.title}"?\n\nExisting Telegram files will stay safe.${crossNote}`)) {
             return;
         }
 
@@ -1008,7 +1026,10 @@
             const response = await fetch(`/api/media/rescan/apply?tmdb_id=${tmdbId}&db_index=${dbIndex}&media_type=${mediaType}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ selected_id: String(selectedId) })
+                body: JSON.stringify({
+                    selected_id: String(selectedId),
+                    selected_type: selectedRescanMatch.media_type || mediaType
+                })
             });
 
             const data = await response.json().catch(() => ({}));

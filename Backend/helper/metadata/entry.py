@@ -9,6 +9,7 @@ from Backend.helper.encrypt import encode_string
 from Backend.helper.metadata.common import (
     ensure_media_ids,
     extract_default_id,
+    extract_id_link,
     format_imdb_images,
     format_tmdb_image,
     split_default_id,
@@ -387,14 +388,18 @@ def _candidate_entry(source, title, year, imdb_id, tmdb_id, poster, backdrop, su
     }
 
 
-async def _resolve_id_candidate(default_id, media_type: str) -> dict | None:
+async def _resolve_id_candidate(default_id, media_type: str, cached: bool = True) -> dict | None:
     imdb_id, tmdb_id, _explicit_imdb, use_tmdb = split_default_id(default_id)
 
     if imdb_id and not use_tmdb:
         imdb_type = "movie" if media_type == "movie" else "tvSeries"
         detail = None
         try:
-            detail = await cinemeta.cached_detail(imdb_id, imdb_type)
+            # The cache is keyed by id alone, so asking for both kinds needs a fresh read
+            if cached:
+                detail = await cinemeta.cached_detail(imdb_id, imdb_type)
+            else:
+                detail = await cinemeta.get_detail(imdb_id=imdb_id, media_type=imdb_type)
         except Exception as e:
             LOGGER.warning(f"IMDb id candidate resolve failed for '{imdb_id}': {e}")
         images = format_imdb_images(imdb_id)
@@ -504,6 +509,35 @@ async def search_any_candidates(query: str, year: int | None = None, limit: int 
     results = await search_movie_candidates(query, year, limit)
     results += await search_tv_candidates(query, limit)
     return results
+
+
+# Rescan search. A pasted link is looked up as the kind it names, which can
+# differ from the entry's kind: a TMDB movie page for files stored as a series.
+# An IMDb id is tried as the entry's kind first, then as the other kind.
+async def search_rescan_candidates(query: str, media_type: str, year: int | None = None, limit: int = 8) -> list[dict]:
+    query = (query or "").strip()
+    default_id, link_kind = extract_id_link(query)
+    if not default_id:
+        return await _search_candidates(query, media_type, year, limit)
+
+    other_kind = "tv" if media_type == "movie" else "movie"
+    untitled = None
+    for kind in ([link_kind] if link_kind else [media_type, other_kind]):
+        candidate = await _resolve_id_candidate(default_id, kind, cached=False)
+        if candidate and candidate.get("title"):
+            return [candidate]
+        if candidate and kind == media_type:
+            untitled = candidate
+    return [untitled] if untitled else []
+
+
+# Metadata of a page of the other kind, for an entry that keeps its own kind.
+# The page's ids belong to the other kind (a TMDB movie id is not a TMDB tv
+# id), so the entry gets local ids, the same ones every time that page is used.
+def adopt_other_kind_metadata(metadata: dict, source_kind: str, target_kind: str) -> dict:
+    source_ref = metadata.get("tmdb_id") or metadata.get("imdb_id") or metadata.get("title") or ""
+    adopted = dict(metadata, tmdb_id=None, imdb_id=None, runtime="", media_type=target_kind)
+    return ensure_media_ids(adopted, seed=f"{source_kind}:{source_ref}:as:{target_kind}")
 
 
 def build_id_link(imdb_id=None, tmdb_id=None, media_type: str = "movie") -> str | None:

@@ -81,6 +81,12 @@ channel again.
 Add the IMDb ID or a TMDb link to the caption and index it again, or use
 **Rescan Metadata** on the title's edit page.
 
+**Rescan Metadata finds no match for the title**
+Paste the IMDb or TMDb link of the page into the Rescan Metadata box and
+search. A TMDb link needs the TMDb API key in Settings. See
+[When the match is wrong](usage.md#when-the-match-is-wrong) for a link to a
+movie page on a series entry.
+
 **An episode has the wrong number**
 Absolute numbers are mapped to seasons with the provider's season list, which
 for some long-running shows differs from the numbering release groups use.

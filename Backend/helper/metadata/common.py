@@ -357,6 +357,16 @@ def extract_default_id(text: str) -> str | None:
     return None
 
 
+# The id in a pasted link plus the kind a TMDB link names ("movie" or "tv").
+# An IMDb id does not say its kind, so that comes back as None.
+def extract_id_link(text: str) -> tuple:
+    default_id = extract_default_id(text)
+    if not default_id or default_id.startswith("tt"):
+        return default_id, None
+    kind = re.search(r"/(movie|tv)/\d+", text)
+    return default_id, kind.group(1) if kind else None
+
+
 def split_default_id(default_id) -> tuple:
     """Returns (imdb_id, tmdb_id, explicit_imdb, use_tmdb)."""
     if not default_id:

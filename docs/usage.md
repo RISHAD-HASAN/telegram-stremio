@@ -64,6 +64,20 @@ the post. The bot then uses that title instead of searching by name. For
 files already indexed, use **Rescan Metadata** on the title's edit page, or
 correct the entry there.
 
+The Rescan Metadata box takes a title, an IMDb ID, an IMDb link or a TMDb
+link. A link is looked up as the page it names, so it works when the search
+by title finds nothing.
+
+A link can name a page of the other kind: a TMDb *movie* page for files that
+are stored as a series, for example a collection of shorts that TMDb lists as
+one film. The result is then marked "movie page". Applying it takes the title,
+the artwork, the description, the year, the rating, the genres and the cast
+from that page. The episodes and their files stay as they are. The entry gets
+a local ID in place of the IMDb and TMDb IDs, because a TMDb movie number is
+not a TMDb series number. After that, Stremio and Nuvio show the entry in the
+add-on's own catalogs and search, and no longer under the IMDb page of the
+series it was matched to before.
+
 Files that could not be matched go to the skip channel, if one is set.
 
 ## Bot commands

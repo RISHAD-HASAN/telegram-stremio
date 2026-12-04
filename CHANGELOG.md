@@ -8,10 +8,15 @@ listed.
 ## Unreleased
 
 Changes to the add-on for Stremio and Nuvio, after a comparison with the
-upstream add-on code.
+upstream add-on code, and to Rescan Metadata.
 
 ### Added
 
+- Rescan Metadata accepts a link to a page of the other kind: a TMDb movie
+  page for an entry stored as a series, or a series page for a film. The
+  entry takes the title, artwork and description of that page, keeps its
+  episodes and files, and gets a local ID. An IMDb ID is tried as a film and
+  as a series.
 - Streams carry `behaviorHints.bingeGroup`, so autoplay of the next episode
   stays on the same quality and route (direct, proxy or Cloudflare), and
   `behaviorHints.filename`, which subtitle add-ons use to match the release.
@@ -28,6 +33,12 @@ upstream add-on code.
   grew for as long as the server ran.
 - The poster service template `{type}` receives `series` for series. Before,
   it always received `movie`.
+
+### Fixed
+
+- Rescan Metadata read the number in a TMDb movie link as a series number
+  when the entry was a series, and the other way round, and answered "No
+  matches found." The link is now looked up as the page it names.
 
 ## 5.3.5
 

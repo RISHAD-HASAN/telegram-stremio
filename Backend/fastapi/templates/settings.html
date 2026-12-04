@@ -1116,6 +1116,16 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
                 placeholder="The secret that came with your Worker URL"
                 autocomplete="off" spellcheck="false">
         </div>
+        <div style="display:flex;align-items:center;gap:.75rem;margin-bottom:.35rem;flex-wrap:wrap">
+            <button type="button" id="cf-test-btn" class="add-btn" style="display:inline-flex;align-items:center;gap:.5rem;cursor:pointer" onclick="testCfWorker()">
+                <i class="fa-solid fa-satellite-dish"></i> Test connection
+            </button>
+            <span id="cf-test-result" role="status" style="font-size:.8rem"></span>
+        </div>
+        <p style="font-size:0.75rem;color:var(--text-sec);margin:0 0 1rem">
+            Sends one signed request to the Worker with the URL and secret typed above. It shows whether the Worker
+            answers and accepts the secret. Nothing is saved.
+        </p>
         <div>
             <label class="s-label" for="cf_stream_mode">Stremio Links</label>
             <select id="cf_stream_mode" class="s-input">
@@ -2205,6 +2215,32 @@ window.addEventListener('DOMContentLoaded', () => {
     loadDbStats();
     loadLogs();
 });
+
+// Cloudflare Worker connection test (from micasa96's fork)
+async function testCfWorker() {
+    const btn = document.getElementById('cf-test-btn');
+    const out = document.getElementById('cf-test-result');
+    btn.disabled = true;
+    out.textContent = 'Testing…';
+    out.style.color = 'var(--text-sec)';
+    try {
+        const res = await fetch('/api/admin/settings/cf-test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                url: document.getElementById('cf_stream_url').value.trim(),
+                secret: document.getElementById('cf_stream_secret').value.trim()
+            })
+        });
+        const data = await res.json();
+        out.textContent = data.message || (data.ok ? 'OK' : 'Failed');
+        out.style.color = data.ok ? 'var(--ok)' : 'var(--danger)';
+    } catch (e) {
+        out.textContent = 'Request failed: ' + e;
+        out.style.color = 'var(--danger)';
+    }
+    btn.disabled = false;
+}
 </script>
 
 {% endblock %}

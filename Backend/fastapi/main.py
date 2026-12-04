@@ -817,6 +817,12 @@ async def formatter_preview(payload: dict, _: bool = Depends(require_auth)):
     return {"name": render(tpl["name"], pv), "description": render(tpl["description"], pv)}
 
 
+@app.post("/api/admin/settings/cf-test")
+async def admin_settings_cf_test(payload: dict, _: bool = Depends(require_auth)):
+    from Backend.helper.cf_stream import test_worker
+    return await test_worker(str(payload.get("url") or ""), str(payload.get("secret") or ""))
+
+
 # Telegram user session login (replaces manual USER_SESSION_STRING)
 @app.get("/api/admin/settings/session")
 async def session_status(_: bool = Depends(require_auth)):

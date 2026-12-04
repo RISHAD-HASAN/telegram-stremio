@@ -68,3 +68,36 @@ async def notify_worker(url: str = None, secret: str = None) -> None:
 # Fire-and-forget: never delays the save or login that triggered it
 def sync_worker_soon(url: str = None, secret: str = None) -> None:
     asyncio.create_task(notify_worker(url, secret))
+
+
+# Probe the Worker with a signed sync: is it reachable, and does it accept the shared secret?
+# Nothing is saved. From micasa96's fork.
+async def test_worker(url: str = None, secret: str = None) -> dict:
+    s = SettingsManager.current()
+    url = (url or s.cf_stream_url or "").strip().rstrip("/")
+    secret = (secret or s.cf_stream_secret or "").strip()
+    if not url or not secret:
+        return {"ok": False, "message": "Worker URL and shared secret are both required."}
+    if not url.startswith(("http://", "https://")):
+        return {"ok": False, "message": "The Worker URL must start with https://"}
+
+    ts, body = str(int(time.time())), "{}"
+    headers = {
+        "x-cf-time": ts,
+        "x-cf-sig": _hmac(secret, f"{ts}\nPOST /api/sync\n{body}"),
+        "content-type": "application/json",
+    }
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            response = await client.post(f"{url}/api/sync", content=body, headers=headers)
+    except Exception as e:
+        return {"ok": False, "message": f"Could not reach the Worker: {e or type(e).__name__}"}
+    latency = int((time.perf_counter() - started) * 1000)
+
+    if response.status_code == 200:
+        return {"ok": True, "latency_ms": latency, "message": f"Worker OK: signed sync accepted ({latency} ms)"}
+    if response.status_code in (401, 403):
+        return {"ok": False, "latency_ms": latency,
+                "message": f"Reachable, but the shared secret is wrong (HTTP {response.status_code})."}
+    return {"ok": False, "latency_ms": latency, "message": f"Worker answered HTTP {response.status_code}; check the URL."}

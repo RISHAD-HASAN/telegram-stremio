@@ -521,6 +521,7 @@
                    title="Download the full M3U playlist for MPV, VLC, etc.">
                     <i class="fa-solid fa-file-arrow-down"></i> M3U playlist
                 </a>
+                <span id="franchise-links" class="contents"></span>
                 <button type="button" onclick="openAddStream()" class="btn-ui btn-ghost">
                     <i class="fa-solid fa-plus"></i> {{ 'Add episode or file' if media_type == 'tv' else 'Add file' }}
                 </button>
@@ -2205,6 +2206,26 @@
             prompt('Copy MPV Command:', cmd);
         });
     }
+
+    // Franchises this title belongs to: a link to each, next to the playlist button
+    (async function showFranchises() {
+        const box = document.getElementById('franchise-links');
+        if (!box) return;
+        try {
+            const res = await fetch(`/api/franchises/by-media?tmdb_id={{ tmdb_id }}&media_type={{ 'movie' if media_type == 'movie' else 'tv' }}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            for (const f of data.franchises || []) {
+                const link = document.createElement('a');
+                link.className = 'btn-ui btn-ghost';
+                link.href = `/franchises?id=${encodeURIComponent(f.id)}`;
+                link.title = 'Open the franchise: watch order and one playlist for all of it';
+                link.innerHTML = '<i class="fa-solid fa-diagram-project"></i> ';
+                link.append(`Franchise: ${f.name}`);
+                box.appendChild(link);
+            }
+        } catch (e) {}
+    })();
 
     async function syncAniList() {
         const btn = document.getElementById('anilist-sync-btn');

@@ -1676,6 +1676,8 @@ _DEFAULT_CATALOG_ENTRIES = [
     {"id": "top_series", "name": "Popular Series", "group": "Default TV", "type": "series"},
     {"id": "trending_movies", "name": "Trending Movies", "group": "Default Movies", "type": "movie"},
     {"id": "trending_series", "name": "Trending Series", "group": "Default TV", "type": "series"},
+    {"id": "franchise", "name": "Franchises", "group": "Default TV", "type": "series"},
+    {"id": "franchise", "name": "Franchises (movies)", "group": "Default Movies", "type": "movie"},
 ]
 
 
@@ -2958,6 +2960,117 @@ async def _resolve_stream_parts(stream: dict) -> list:
     return parts if isinstance(parts, list) else []
 
 
+# ----- M3U playlists -----
+# The pieces below are shared by the per-title playlist and the franchise playlist
+# (Backend/fastapi/routes/franchise_routes.py), so both build stream links the same way.
+
+# The access token and the address every link of a playlist is built from
+async def playlist_context(token: Optional[str] = None) -> tuple:
+    if not token:
+        api_tokens = await db.get_all_api_tokens()
+        token = api_tokens[0].get("token") if api_tokens else "default"
+
+    base_url = (SettingsManager.current().base_url or "").rstrip("/")
+    if not base_url:
+        from Backend.config import Telegram
+        base_url = f"http://127.0.0.1:{Telegram.PORT}"
+    return token, base_url
+
+
+# "05" for episode 5, "12.5" for a half episode
+def episode_tag(ep_num) -> str:
+    try:
+        f_ep = float(ep_num)
+        return f"{int(f_ep):02d}.{str(f_ep).split('.')[1]}" if f_ep % 1 != 0 else f"{int(f_ep):02d}"
+    except Exception:
+        return f"{ep_num}"
+
+
+def playlist_poster(doc: dict) -> str:
+    poster_path = doc.get("poster_path") or ""
+    return f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path.startswith("/") else (doc.get("poster") or poster_path)
+
+
+# The files a playlist uses for one movie or episode: the one asked for by id,
+# else the first (every=True keeps them all, as the movie playlist lists each quality)
+def pick_streams(streams: list, quality_id: Optional[str] = None, every: bool = False) -> list:
+    if quality_id:
+        matched = [st for st in streams if st.get("id") == quality_id]
+        if matched:
+            return matched
+    if every:
+        return streams
+    return [streams[0]] if streams else []
+
+
+async def playlist_subtitles(imdb_id: str, media_type: str, season, episode, token: str, base_url: str) -> list:
+    from Backend.helper.subtitles import get_subtitles_for, stremio_subtitle_entries
+
+    if not imdb_id:
+        return []
+    try:
+        raw_subs = await get_subtitles_for(imdb_id, media_type, season, episode)
+        if raw_subs:
+            return stremio_subtitle_entries(raw_subs, token, base_url)
+    except Exception:
+        pass
+    return []
+
+
+# The playlist lines for one file. A split file becomes one entry per part so MPV and
+# other external players queue all parts. describe(part) returns the #EXTINF attributes
+# and the display name; part is "" or " (Part 2/3)".
+async def playlist_stream_lines(stream: dict, token: str, base_url: str, sub_entries: list, describe) -> list:
+    stream_id = stream.get("id")
+    if not stream_id:
+        return []
+
+    def block(part: str, url: str) -> list:
+        attributes, name = describe(part)
+        lines = [f"#EXTINF:-1 {attributes},{name}", "#EXTVLCOPT:http-user-agent=Stremio"]
+        for sub in sub_entries:
+            lines.append(f'#EXTVLCOPT:sub-file={sub["url"]}')
+            lines.append(f'#EXTVLCOPT:input-slave={sub["url"]}')
+        lines.append(url)
+        lines.append("")
+        return lines
+
+    parts = await _resolve_stream_parts(stream)
+    if not (parts and len(parts) > 1):
+        return block("", f"{base_url}/dl/{token}/{stream_id}/video.mkv")
+
+    lines = []
+    sorted_p = sorted(parts, key=lambda x: x.get("part_number") or x.get("part") or 0 if isinstance(x, dict) else 0)
+    total_p = len(sorted_p)
+    for p_idx, p in enumerate(sorted_p):
+        if not isinstance(p, dict):
+            continue
+        p_chat = p.get("chat_id") or p.get("channel") or p.get("channel_id")
+        p_msg = p.get("msg_id") or p.get("message_id")
+        if not p_chat or not p_msg:
+            continue
+        p_num = p.get("part_number") or p.get("part") or (p_idx + 1)
+        p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
+        lines.extend(block(f" (Part {p_num}/{total_p})", f"{base_url}/dl/{token}/{p_id}/video.mkv"))
+    return lines
+
+
+def playlist_response(lines: list, filename_out: str) -> Response:
+    content = "\n".join(lines)
+    quoted_filename = quote(filename_out)
+    safe_ascii = re.sub(r'[^\x20-\x7E]', '', filename_out) or "playlist.m3u8"
+    return Response(
+        content=content,
+        media_type="application/vnd.apple.mpegurl; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{quoted_filename}',
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
+    )
+
+
 async def export_m3u_playlist_api(
     tmdb_id: str | int,
     db_index: int = 1,
@@ -2980,20 +3093,11 @@ async def export_m3u_playlist_api(
     if not doc:
         raise HTTPException(status_code=404, detail="Media not found")
 
-    # Resolve token
-    if not token:
-        api_tokens = await db.get_all_api_tokens()
-        token = api_tokens[0].get("token") if api_tokens else "default"
-
-    base_url = (SettingsManager.current().base_url or "").rstrip("/")
-    if not base_url:
-        from Backend.config import Telegram
-        base_url = f"http://127.0.0.1:{Telegram.PORT}"
+    token, base_url = await playlist_context(token)
 
     show_title = doc.get("title") or "Playlist"
     imdb_id = doc.get("imdb_id") or ""
-    poster_path = doc.get("poster_path") or ""
-    poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path.startswith("/") else (doc.get("poster") or poster_path)
+    poster_url = playlist_poster(doc)
 
     lines = [
         "#EXTM3U",
@@ -3002,8 +3106,6 @@ async def export_m3u_playlist_api(
 
     safe_title = re.sub(r'[\\/*?:"<>|]', "_", show_title)
     filename_out = f"{safe_title}.m3u8"
-
-    from Backend.helper.subtitles import get_subtitles_for, stremio_subtitle_entries
 
     if media_type == "tv":
         seasons = doc.get("seasons") or []
@@ -3024,153 +3126,49 @@ async def export_m3u_playlist_api(
 
             for ep in episodes:
                 ep_num = ep.get("episode_number", 1)
-                try:
-                    f_ep = float(ep_num)
-                    ep_tag_str = f"{int(f_ep):02d}.{str(f_ep).split('.')[1]}" if f_ep % 1 != 0 else f"{int(f_ep):02d}"
-                except Exception:
-                    ep_tag_str = f"{ep_num}"
+                ep_tag_str = episode_tag(ep_num)
                 ep_title = ep.get("title") or f"Episode {ep_tag_str}"
                 telegram_streams = ep.get("telegram") or []
                 if not telegram_streams:
                     continue
 
-                if quality_id:
-                    matched_streams = [st for st in telegram_streams if st.get("id") == quality_id]
-                    streams_to_use = matched_streams if matched_streams else [telegram_streams[0]]
-                else:
-                    streams_to_use = [telegram_streams[0]]
+                sub_entries = await playlist_subtitles(imdb_id, "tv", s_num, ep_num, token, base_url)
+                attributes = (
+                    f'tvg-id="{tmdb_id}" tvg-name="{show_title} S{s_num:02d}E{ep_tag_str}" tvg-season="{s_num}" '
+                    f'tvg-episode="{ep_num}" tvg-logo="{poster_url}" group-title="Season {s_num}"'
+                )
 
-                # Fetch any available subtitles for this episode
-                sub_entries = []
-                if imdb_id:
-                    try:
-                        raw_subs = await get_subtitles_for(imdb_id, "tv", s_num, ep_num)
-                        if raw_subs:
-                            sub_entries = stremio_subtitle_entries(raw_subs, token, base_url)
-                    except Exception:
-                        pass
-
-                for best_stream in streams_to_use:
-                    stream_id = best_stream.get("id")
-                    if not stream_id:
-                        continue
-
+                for best_stream in pick_streams(telegram_streams, quality_id):
                     quality_str = best_stream.get("quality", "HD")
                     name_extra = f" [{quality_str}]" if quality_str else ""
 
-                    # Detect and expand multi-part split files so MPV/external players queue all parts
-                    parts = await _resolve_stream_parts(best_stream)
+                    def describe(part, name_extra=name_extra):
+                        return attributes, f"{show_title} - S{s_num:02d}E{ep_tag_str} - {ep_title}{part}{name_extra}"
 
-                    if parts and len(parts) > 1:
-                        sorted_p = sorted(parts, key=lambda x: x.get("part_number") or x.get("part") or 0 if isinstance(x, dict) else 0)
-                        total_p = len(sorted_p)
-                        for p_idx, p in enumerate(sorted_p):
-                            if not isinstance(p, dict):
-                                continue
-                            p_chat = p.get("chat_id") or p.get("channel") or p.get("channel_id")
-                            p_msg = p.get("msg_id") or p.get("message_id")
-                            if not p_chat or not p_msg:
-                                continue
-                            p_num = p.get("part_number") or p.get("part") or (p_idx + 1)
-                            p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
-                            p_url = f"{base_url}/dl/{token}/{p_id}/video.mkv"
-                            p_name = f"{show_title} - S{s_num:02d}E{ep_tag_str} - {ep_title} (Part {p_num}/{total_p}){name_extra}"
-
-                            lines.append(f'#EXTINF:-1 tvg-id="{tmdb_id}" tvg-name="{show_title} S{s_num:02d}E{ep_tag_str}" tvg-season="{s_num}" tvg-episode="{ep_num}" tvg-logo="{poster_url}" group-title="Season {s_num}",{p_name}')
-                            lines.append("#EXTVLCOPT:http-user-agent=Stremio")
-                            for sub in sub_entries:
-                                lines.append(f'#EXTVLCOPT:sub-file={sub["url"]}')
-                                lines.append(f'#EXTVLCOPT:input-slave={sub["url"]}')
-                            lines.append(p_url)
-                            lines.append("")
-                    else:
-                        display_name = f"{show_title} - S{s_num:02d}E{ep_tag_str} - {ep_title}{name_extra}"
-                        stream_url = f"{base_url}/dl/{token}/{stream_id}/video.mkv"
-
-                        lines.append(f'#EXTINF:-1 tvg-id="{tmdb_id}" tvg-name="{show_title} S{s_num:02d}E{ep_tag_str}" tvg-season="{s_num}" tvg-episode="{ep_num}" tvg-logo="{poster_url}" group-title="Season {s_num}",{display_name}')
-                        lines.append("#EXTVLCOPT:http-user-agent=Stremio")
-                        for sub in sub_entries:
-                            lines.append(f'#EXTVLCOPT:sub-file={sub["url"]}')
-                            lines.append(f'#EXTVLCOPT:input-slave={sub["url"]}')
-                        lines.append(stream_url)
-                        lines.append("")
+                    lines.extend(await playlist_stream_lines(best_stream, token, base_url, sub_entries, describe))
     else:
         telegram_streams = doc.get("telegram") or []
         if not telegram_streams:
             raise HTTPException(status_code=404, detail="No streams found for this movie")
 
+        streams_to_use = pick_streams(telegram_streams, quality_id, every=True)
         if quality_id:
-            matched_streams = [st for st in telegram_streams if st.get("id") == quality_id]
-            streams_to_use = matched_streams if matched_streams else telegram_streams
             filename_out = f"{safe_title} [{streams_to_use[0].get('quality', 'HD')}].m3u8"
-        else:
-            streams_to_use = telegram_streams
 
-        # Fetch subtitles for movie
-        sub_entries = []
-        if imdb_id:
-            try:
-                raw_subs = await get_subtitles_for(imdb_id, "movie", None, None)
-                if raw_subs:
-                    sub_entries = stremio_subtitle_entries(raw_subs, token, base_url)
-            except Exception:
-                pass
+        sub_entries = await playlist_subtitles(imdb_id, "movie", None, None, token, base_url)
 
         for stream in streams_to_use:
-            stream_id = stream.get("id")
-            if not stream_id:
-                continue
             quality_str = stream.get("quality", "HD")
 
-            # Detect and expand multi-part split movie files so MPV queues all parts
-            parts = await _resolve_stream_parts(stream)
+            def describe(part, quality_str=quality_str):
+                return (
+                    f'tvg-id="{tmdb_id}" tvg-name="{show_title}{part}" tvg-logo="{poster_url}" group-title="Movies"',
+                    f"{show_title}{part} [{quality_str}]",
+                )
 
-            if parts and len(parts) > 1:
-                sorted_p = sorted(parts, key=lambda x: x.get("part_number") or x.get("part") or 0 if isinstance(x, dict) else 0)
-                total_p = len(sorted_p)
-                for p_idx, p in enumerate(sorted_p):
-                    if not isinstance(p, dict):
-                        continue
-                    p_chat = p.get("chat_id") or p.get("channel") or p.get("channel_id")
-                    p_msg = p.get("msg_id") or p.get("message_id")
-                    if not p_chat or not p_msg:
-                        continue
-                    p_num = p.get("part_number") or p.get("part") or (p_idx + 1)
-                    p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
-                    p_url = f"{base_url}/dl/{token}/{p_id}/video.mkv"
-                    p_name = f"{show_title} (Part {p_num}/{total_p}) [{quality_str}]"
+            lines.extend(await playlist_stream_lines(stream, token, base_url, sub_entries, describe))
 
-                    lines.append(f'#EXTINF:-1 tvg-id="{tmdb_id}" tvg-name="{show_title} (Part {p_num}/{total_p})" tvg-logo="{poster_url}" group-title="Movies",{p_name}')
-                    lines.append("#EXTVLCOPT:http-user-agent=Stremio")
-                    for sub in sub_entries:
-                        lines.append(f'#EXTVLCOPT:sub-file={sub["url"]}')
-                        lines.append(f'#EXTVLCOPT:input-slave={sub["url"]}')
-                    lines.append(p_url)
-                    lines.append("")
-            else:
-                display_name = f"{show_title} [{quality_str}]"
-                stream_url = f"{base_url}/dl/{token}/{stream_id}/video.mkv"
-                lines.append(f'#EXTINF:-1 tvg-id="{tmdb_id}" tvg-name="{show_title}" tvg-logo="{poster_url}" group-title="Movies",{display_name}')
-                lines.append("#EXTVLCOPT:http-user-agent=Stremio")
-                for sub in sub_entries:
-                    lines.append(f'#EXTVLCOPT:sub-file={sub["url"]}')
-                    lines.append(f'#EXTVLCOPT:input-slave={sub["url"]}')
-                lines.append(stream_url)
-                lines.append("")
-
-    content = "\n".join(lines)
-    quoted_filename = quote(filename_out)
-    safe_ascii = re.sub(r'[^\x20-\x7E]', '', filename_out) or "playlist.m3u8"
-    return Response(
-        content=content,
-        media_type="application/vnd.apple.mpegurl; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{quoted_filename}',
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-        },
-    )
+    return playlist_response(lines, filename_out)
 
 
 # Nyaa / Torrent Bulk Caption & Tagging Assistant

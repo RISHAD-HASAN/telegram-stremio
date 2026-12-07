@@ -18,6 +18,7 @@ from Backend.helper.bounded import BoundedDict
 from Backend.config import Telegram
 from Backend.helper.analytics import client_ip_from, record_client
 from Backend.fastapi.security.tokens import verify_token
+from Backend.helper import franchise as fr
 from Backend.helper import own_bots
 from Backend.helper.cf_stream import cf_enabled, cf_stream_url
 from Backend.helper.encrypt import encode_string
@@ -599,6 +600,220 @@ def library_catalog_names() -> tuple[str, str]:
     return f"{ADDON_NAME} Recently Added", f"{ADDON_NAME} Popular"
 
 
+# ---------------------------------------------------------------------------
+# Anime franchises in the add-on
+# ---------------------------------------------------------------------------
+#
+# A franchise the admin switched on ("Show in the add-on") appears in two ways:
+#   - as one series (id "tgfr:<franchise id>") whose episodes are the whole franchise
+#     in its default order, so the player's "next episode" runs from title to title;
+#   - as a genre of the "Franchises" catalog, listing its titles in that order.
+
+FRANCHISE_CATALOG_ID = "franchise"
+
+
+def _may_view(doc: dict, token_data: Optional[dict]) -> bool:
+    return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], token_data)
+
+
+def _doc_ref(doc: dict) -> tuple:
+    return ("movie" if doc.get("media_type") == "movie" else "tv", int(doc.get("tmdb_id")))
+
+
+# Franchises shown in the add-on, each with the titles this token may see (in watch order)
+async def _addon_franchises(token_data: Optional[dict]) -> list:
+    try:
+        stored = [f for f in await db.list_franchises() if f.get("addon_visible") and f.get("members")]
+        if not stored:
+            return []
+        docs = await db.get_documents([m for f in stored for m in f["members"]], projection=META_PROJECTION)
+    except Exception as e:
+        LOGGER.warning(f"[FRANCHISE] could not list franchises for the add-on: {e}")
+        return []
+
+    visible = {}
+    for doc in docs:
+        try:
+            if _may_view(doc, token_data):
+                visible[_doc_ref(doc)] = doc
+        except (TypeError, ValueError):
+            continue
+
+    found, names = [], set()
+    for franchise in stored:
+        titles = [visible[ref] for ref in fr.title_order(franchise) if ref in visible]
+        if not titles:
+            continue
+        name = franchise.get("name") or "Franchise"
+        if name in names:
+            name = f"{name} ({franchise['_id']})"
+        names.add(name)
+        found.append({"franchise": franchise, "name": name, "docs": titles})
+    return found
+
+
+def _franchise_preview(entry: dict) -> dict:
+    cover = entry["docs"][0]
+    titles = len(entry["docs"])
+    return {
+        "id": fr.addon_meta_id(entry["franchise"]["_id"]),
+        "type": "series",
+        "name": entry["name"],
+        "poster": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
+        "background": _abs_media_url(cover.get("backdrop")),
+        "logo": "",
+        "genres": cover.get("genres") or [],
+        "description": f"The whole {entry['name']} franchise in watch order ({titles} title{'' if titles == 1 else 's'}).",
+    }
+
+
+def _franchise_catalogs(franchises: list) -> list:
+    if not franchises:
+        return []
+    catalogs = [{
+        "type": "series",
+        "id": FRANCHISE_CATALOG_ID,
+        "name": "Franchises",
+        "extra": [
+            {"name": "genre", "isRequired": False, "options": [x["name"] for x in franchises]},
+            {"name": "skip"},
+        ],
+        "extraSupported": ["genre", "skip"],
+    }]
+    with_movies = [x["name"] for x in franchises if any(d.get("media_type") == "movie" for d in x["docs"])]
+    if with_movies:
+        # A required genre keeps this one off the home screen: movies are reached
+        # through the franchise, not as a row of their own
+        catalogs.append({
+            "type": "movie",
+            "id": FRANCHISE_CATALOG_ID,
+            "name": "Franchises",
+            "extra": [
+                {"name": "genre", "isRequired": True, "options": with_movies},
+                {"name": "skip"},
+            ],
+            "extraSupported": ["genre", "skip"],
+        })
+    return catalogs
+
+
+# One page of the "Franchises" catalog: every franchise, or the titles of the one named by genre
+async def _franchise_catalog_page(media_type: str, genre: Optional[str], skip: int, token_data: Optional[dict]) -> list:
+    franchises = await _addon_franchises(token_data)
+    start = (max(0, skip) // PAGE_SIZE) * PAGE_SIZE
+    if not genre:
+        if media_type != "series":
+            return []
+        return [_franchise_preview(x) for x in franchises[start:start + PAGE_SIZE]]
+
+    chosen = next((x for x in franchises if x["name"] == genre), None)
+    if chosen is None:
+        return []
+    wanted = "movie" if media_type == "movie" else "tv"
+    rows = [d for d in chosen["docs"] if ("movie" if d.get("media_type") == "movie" else "tv") == wanted]
+    if media_type == "series":
+        rows = [None] + rows
+    metas = []
+    for doc in rows[start:start + PAGE_SIZE]:
+        if doc is None:
+            metas.append(_franchise_preview(chosen))
+            continue
+        meta = convert_to_stremio_meta(doc)
+        if not meta.get("id"):
+            # No IMDb id: a tile needs an id to be listed and opened
+            meta["id"] = f"tmdb:{wanted}:{doc.get('tmdb_id')}"
+        if SettingsManager.current().fanart_enabled:
+            await _apply_fanart(meta, doc)
+        metas.append(meta)
+    return metas
+
+
+# The playable items of a franchise for this token, numbered as the franchise series
+async def _franchise_items(franchise_id: str, token_data: Optional[dict]) -> tuple:
+    franchise = await db.get_franchise(franchise_id)
+    if not franchise or not franchise.get("addon_visible"):
+        return None, []
+    docs = await fr.load_docs(db, fr.franchise_refs(franchise))
+    resolved = fr.resolve_order(franchise, None, docs)
+    items = [item for item in resolved["items"] if _may_view(item["doc"], token_data)]
+    return franchise, fr.number_items(items)
+
+
+async def _franchise_meta(franchise_id: str, token_data: Optional[dict]) -> dict:
+    franchise, numbered = await _franchise_items(franchise_id, token_data)
+    if not numbered:
+        return {}
+    meta_id = fr.addon_meta_id(franchise["_id"])
+    name = franchise.get("name") or "Franchise"
+    cover = numbered[0][2]["doc"]
+    titles = len(fr.title_sequence(item for _, _, item in numbered))
+    order_label = fr.ORDER_LABELS.get(franchise.get("default_order") or "recommended", "Recommended").lower()
+    meta = {
+        "id": meta_id,
+        "type": "series",
+        "name": name,
+        "description": (
+            f"The whole {name} franchise in {order_label} order: {len(numbered)} episodes and movies "
+            f"from {titles} title{'' if titles == 1 else 's'}. Each season here is one stretch of the order."
+        ),
+        "poster": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
+        "background": _abs_media_url(cover.get("backdrop")),
+        "logo": "",
+        "genres": cover.get("genres") or [],
+        "releaseInfo": _year_label(cover) or "",
+    }
+    videos = []
+    for season, episode, item in numbered:
+        doc, record = item["doc"], item["record"]
+        show = _display_title(doc)
+        if item["media_type"] == "tv":
+            episode_title = record.get("title") or record.get("episode_title") or f"Episode {item['episode']}"
+            title = f"{show} S{int(item['season']):02d}E{int(item['episode']):02d} · {episode_title}"
+            released = episode_air_date(record)
+            overview = record.get("overview") or record.get("episode_overview") or ""
+            thumbnail = _abs_media_url(record.get("episode_backdrop") or record.get("thumbnail"))
+        else:
+            title = show
+            released = None
+            overview = doc.get("description") or ""
+            thumbnail = ""
+        video = {
+            "id": f"{meta_id}:{season}:{episode}",
+            "title": title,
+            "season": season,
+            "episode": episode,
+            "overview": overview,
+            "thumbnail": thumbnail or _abs_media_url(doc.get("backdrop")) or NO_EPISODE_IMAGE,
+        }
+        if released:
+            video["released"] = released
+        videos.append(video)
+    meta["videos"] = videos
+    return meta
+
+
+# The library id behind an episode of a franchise series: (id, media type) as the
+# stream and subtitle routes understand them, or None when there is no such episode
+async def _franchise_target(id: str, token_data: Optional[dict], for_subtitles: bool = False) -> Optional[tuple]:
+    parsed = fr.parse_addon_id(id)
+    if not parsed or parsed[1] is None:
+        return None
+    try:
+        _, numbered = await _franchise_items(parsed[0], token_data)
+    except Exception as e:
+        LOGGER.warning(f"[FRANCHISE] could not resolve {id}: {e}")
+        return None
+    item = next((item for season, episode, item in numbered if (season, episode) == (parsed[1], parsed[2])), None)
+    if item is None:
+        return None
+    is_tv = item["media_type"] == "tv"
+    tail = f":{item['season']}:{item['episode']}" if is_tv else ""
+    if for_subtitles:
+        imdb_id = item["doc"].get("imdb_id")
+        return (f"{imdb_id}{tail}", "series" if is_tv else "movie") if imdb_id else None
+    return f"tmdb:{'tv' if is_tv else 'movie'}:{item['tmdb_id']}{tail}", "series" if is_tv else "movie"
+
+
 # Manifest describing the addon's catalogs/resources for this token
 @router.get("/{token}/manifest.json")
 async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
@@ -684,6 +899,8 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
                     })
         except Exception:
             pass
+
+        catalogs.extend(_franchise_catalogs(await _addon_franchises(token_data)))
 
         try:
             order = await db.get_catalog_order()
@@ -1167,10 +1384,32 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     # =========================================================================
     # 03 ✦ FRANCHISES & UNIVERSES (Curated Sagas - Kaoxt The-Kollection)
     # =========================================================================
+    # One folder per anime franchise shown in the add-on; its tabs are the
+    # "Franchises" catalog filtered to that franchise
+    franchise_folders = []
+    for entry in await _addon_franchises(token_data):
+        cover = entry["docs"][0]
+        folder_sources = [{"type": "series", "addonId": addon_id, "provider": "addon", "catalogId": FRANCHISE_CATALOG_ID, "genre": entry["name"]}]
+        if any(d.get("media_type") == "movie" for d in entry["docs"]):
+            folder_sources.append({"type": "movie", "addonId": addon_id, "provider": "addon", "catalogId": FRANCHISE_CATALOG_ID, "genre": entry["name"]})
+        franchise_folders.append({
+            "id": f"folder-franchise-{entry['franchise']['_id']}",
+            "title": entry["name"],
+            "sources": folder_sources,
+            "hideTitle": False,
+            "tileShape": "poster",
+            "focusGifUrl": "",
+            "titleLogoUrl": "",
+            "coverImageUrl": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
+            "heroBackdropUrl": _abs_media_url(cover.get("backdrop")),
+            "catalogSources": [{k: v for k, v in source.items() if k != "provider"} for source in folder_sources],
+            "focusGifEnabled": False,
+        })
+
     franchises_collection = {
         "id": "collection-franchises-main",
         "title": "Franchises & Universes",
-        "folders": [
+        "folders": franchise_folders + [
             {
                 "id": "folder-mcu-universe",
                 "title": "Marvel Cinematic Universe",
@@ -1574,6 +1813,13 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 
     page = (stremio_skip // PAGE_SIZE) + 1
 
+    if id == FRANCHISE_CATALOG_ID:
+        try:
+            return {"metas": await _franchise_catalog_page(media_type, genre_filter, stremio_skip, token_data)}
+        except Exception as e:
+            LOGGER.warning(f"[FRANCHISE] catalog failed: {e}")
+            return {"metas": []}
+
     try:
         if id.startswith("custom_"):
             catalog_id = id.removeprefix("custom_")
@@ -1628,6 +1874,14 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depends(verify_token)):
     if SettingsManager.current().hide_catalog:
         raise HTTPException(status_code=404, detail="Catalog disabled")
+
+    franchise_id = fr.parse_addon_id(id)
+    if franchise_id:
+        try:
+            return {"meta": await _franchise_meta(franchise_id[0], token_data)}
+        except Exception as e:
+            LOGGER.warning(f"[FRANCHISE] meta failed for {id}: {e}")
+            return {"meta": {}}
 
     parsed = _parse_stremio_id(id)
     imdb_id = parsed["imdb_id"] if not parsed["is_kitsu"] and not parsed["is_tmdb"] else None
@@ -1748,6 +2002,13 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
 @router.get("/{token}/subtitles/{media_type}/{id}/{extra:path}.json")
 @router.get("/{token}/subtitles/{media_type}/{id}.json")
 async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(verify_token)):
+    if fr.parse_addon_id(id):
+        # An episode of a franchise series: use the subtitles of the title it comes from
+        target = await _franchise_target(id, token_data, for_subtitles=True)
+        if not target:
+            return {"subtitles": []}
+        id, media_type = target
+
     try:
         parts = id.split(":")
         imdb_id = parts[0]
@@ -2052,6 +2313,13 @@ async def get_streams(
                 }
             ]
         }
+
+    if fr.parse_addon_id(id):
+        # An episode of a franchise series: answer with the files of the title it comes from
+        target = await _franchise_target(id, token_data)
+        if not target:
+            return {"streams": []}
+        id, media_type = target
 
     try:
         parsed = _parse_stremio_id(id)

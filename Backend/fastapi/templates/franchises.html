@@ -1,0 +1,731 @@
+{% extends "base.html" %}
+
+{% block title %}Franchises - Telegram Stremio{% endblock %}
+
+{% block content %}
+<style>
+  .muted { color: var(--text-sec); }
+  .fr-card { display: flex; align-items: center; gap: 1rem; width: 100%; text-align: left; padding: 1rem 1.15rem; border-radius: var(--radius-sm); background: var(--card); border: 1px solid var(--border); color: var(--text); cursor: pointer; transition: border-color .18s ease, transform .12s ease; }
+  .fr-card:hover { border-color: color-mix(in srgb, var(--primary) 50%, var(--border)); }
+  .fr-card:active { transform: scale(.995); }
+  .fr-chip { display: inline-flex; align-items: center; gap: .3rem; padding: .12rem .55rem; border-radius: 9999px; font-size: .7rem; font-weight: 500; border: 1px solid var(--border); color: var(--text-sec); white-space: nowrap; }
+  .fr-chip.on { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+  .fr-chip.warn { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+  .fr-row { display: flex; align-items: center; gap: .7rem; padding: .55rem .75rem; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); min-width: 0; }
+  .fr-row.bad { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+  .fr-idx { width: 2.4rem; flex-shrink: 0; text-align: right; font-size: .78rem; color: var(--text-sec); font-variant-numeric: tabular-nums; }
+  .fr-pos { width: 3.4rem; flex-shrink: 0; padding: .3rem .4rem; text-align: center; font-size: .8rem; }
+  .fr-mini { width: 2rem; height: 1.9rem; flex-shrink: 0; display: grid; place-items: center; border-radius: 9999px; font-size: .72rem; border: 1px solid var(--border); background: transparent; color: var(--text); cursor: pointer; transition: all .15s ease; }
+  .fr-mini:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+  .fr-mini.danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+  .fr-mini:disabled { opacity: .35; cursor: not-allowed; }
+  .fr-note { border-radius: var(--radius-sm); padding: .7rem .9rem; font-size: .86rem; border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border)); background: color-mix(in srgb, var(--info) 9%, transparent); }
+  .fr-note.warn { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+  .fr-btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; padding: .5rem 1rem; font-size: .88rem; }
+  .fr-select { padding: .5rem .7rem; font-size: .88rem; width: auto; max-width: 100%; }
+  .fr-items { max-height: 26rem; overflow-y: auto; }
+  .fr-item { display: flex; gap: .7rem; align-items: baseline; padding: .28rem .2rem; font-size: .84rem; border-bottom: 1px solid var(--border); }
+  .fr-item:last-child { border-bottom: 0; }
+  .fr-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+  .fr-fold > summary::-webkit-details-marker { display: none; }
+  .fr-toggle { display: inline-flex; align-items: center; gap: .5rem; font-size: .88rem; cursor: pointer; user-select: none; }
+  .fr-toggle input { width: 1.05rem; height: 1.05rem; accent-color: var(--primary); cursor: pointer; }
+</style>
+
+<div class="space-y-6">
+
+  <!-- ───────────── List ───────────── -->
+  <section id="list-view" class="space-y-6">
+    <header class="page-head" style="margin-bottom:0">
+      <div>
+        <h1 class="page-title">Franchises</h1>
+        <p class="page-sub">Anime that belong together, with a watch order and one continuous playlist</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn-ghost fr-btn" onclick="createFranchise()"><i class="fa-solid fa-plus"></i> New</button>
+        <button type="button" class="btn-primary fr-btn" id="detect-btn" onclick="detect(false)"><i class="fa-solid fa-diagram-project"></i> Find franchises</button>
+      </div>
+    </header>
+
+    <div id="detect-status" class="fr-note hidden"></div>
+
+    <input id="search" type="search" class="field px-4 py-2.5" placeholder="Search franchises" oninput="renderList()" aria-label="Search franchises">
+
+    <div id="list" class="space-y-2"></div>
+
+    <details class="fr-fold glass-card rounded-3xl p-5">
+      <summary><span class="font-medium">How franchises are found</span><i class="fa-solid fa-chevron-down muted text-xs"></i></summary>
+      <div class="muted text-sm mt-3 space-y-2">
+        <p>Titles are grouped only through the relations AniList lists between them (prequel, sequel, side story, spin-off, summary and so on). Similar names alone never group two titles, so every anime needs an AniList id first: open the title and press “Sync AniList”, or run the bulk sync in Tools.</p>
+        <p>AniList is read only while “Find franchises” runs or after a library sync. Opening a franchise or downloading its playlist never calls AniList.</p>
+        <p>An order you saved, a name you typed, titles you added by hand and titles you removed are kept when franchises are found again.</p>
+      </div>
+    </details>
+  </section>
+
+  <!-- ───────────── Detail ───────────── -->
+  <section id="detail-view" class="space-y-6 hidden">
+    <header class="page-head" style="margin-bottom:0">
+      <div>
+        <button type="button" class="muted text-sm mb-2" onclick="showList()"><i class="fa-solid fa-arrow-left"></i> All franchises</button>
+        <h1 class="page-title" id="d-name"></h1>
+        <p class="page-sub" id="d-sub"></p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn-ghost fr-btn" onclick="renameFranchise()"><i class="fa-solid fa-pen"></i> Rename</button>
+        <button type="button" class="btn-ghost fr-btn" id="d-refresh" onclick="detect(true)" title="Read this franchise's relations from AniList again"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        <button type="button" class="btn-danger fr-btn" onclick="deleteFranchise()"><i class="fa-solid fa-trash"></i> Delete</button>
+      </div>
+    </header>
+
+    <div class="glass-card rounded-3xl p-5 flex flex-wrap items-center gap-x-8 gap-y-3">
+      <label class="fr-toggle"><input type="checkbox" id="d-addon" onchange="saveFlag('addon_visible', this.checked)"> Show in the Stremio / Nuvio add-on</label>
+      <label class="fr-toggle" id="d-sync-wrap"><input type="checkbox" id="d-sync" onchange="saveFlag('auto_sync', this.checked)"> Keep titles in sync with AniList</label>
+      <label class="fr-toggle">Default order
+        <select id="d-default" class="field fr-select" onchange="saveFlag('default_order', this.value)"></select>
+      </label>
+    </div>
+
+    <!-- Order -->
+    <div class="glass-card rounded-3xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="seg" role="tablist" id="order-tabs"></div>
+        <span class="muted text-sm" id="order-count"></span>
+      </div>
+      <div id="order-notice" class="fr-note hidden"></div>
+
+      <!-- Playlist -->
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="pl-quality" class="field fr-select" aria-label="Quality" onchange="updatePlaylistLinks()"></select>
+        <select id="pl-token" class="field fr-select" aria-label="Token the playlist streams with" onchange="updatePlaylistLinks()"></select>
+        <a id="pl-download" class="btn-primary fr-btn" href="#" download><i class="fa-solid fa-file-arrow-down"></i> Download M3U</a>
+        <button type="button" class="btn-ghost fr-btn" onclick="copyPlaylistLink()"><i class="fa-solid fa-link"></i> Copy link</button>
+      </div>
+      <p class="muted text-xs">The playlist plays the whole franchise in this order in MPV, VLC or any player that opens M3U. Choose a token to get a link that also opens outside this browser (for example straight in MPV); the files then stream with that token.</p>
+
+      <div id="order-problems" class="space-y-1"></div>
+
+      <!-- Editor -->
+      <div id="editor" class="space-y-3">
+        <div class="section-label" style="margin:0">
+          <span id="editor-title">Order</span>
+          <span id="editor-state" class="fr-chip"></span>
+        </div>
+        <div id="entries" class="space-y-1.5"></div>
+        <div id="unplaced" class="space-y-1.5"></div>
+
+        <div class="fr-row flex-wrap" id="adder">
+          <select id="add-title" class="field fr-select" style="flex:1 1 12rem" onchange="onAddTitleChange()" aria-label="Title"></select>
+          <select id="add-kind" class="field fr-select" onchange="onAddTitleChange()" aria-label="What to add">
+            <option value="title">Whole title</option>
+            <option value="range">Episode range</option>
+            <option value="episode">One episode</option>
+          </select>
+          <select id="add-from" class="field fr-select hidden" aria-label="From episode"></select>
+          <span id="add-to-label" class="muted text-sm hidden">to</span>
+          <select id="add-to" class="field fr-select hidden" aria-label="To episode"></select>
+          <button type="button" class="btn-ghost fr-btn" onclick="addEntry()"><i class="fa-solid fa-plus"></i> Add</button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" class="btn-primary fr-btn" id="save-btn" onclick="saveOrder()"><i class="fa-solid fa-floppy-disk"></i> Save order</button>
+          <button type="button" class="btn-ghost fr-btn" id="revert-btn" onclick="revertEdits()"><i class="fa-solid fa-rotate-left"></i> Undo changes</button>
+          <button type="button" class="btn-ghost fr-btn" id="release-seed-btn" onclick="seedFromRelease()" title="Fill the editor with the release order, then adjust it"><i class="fa-solid fa-calendar-days"></i> Start from release order</button>
+          <button type="button" class="btn-danger fr-btn" id="reset-btn" onclick="resetOrder()"><i class="fa-solid fa-eraser"></i> Remove saved order</button>
+        </div>
+      </div>
+
+      <details class="fr-fold" id="items-fold">
+        <summary class="section-label" style="margin:0"><span id="items-title">Episodes in this order</span><i class="fa-solid fa-chevron-down muted text-xs"></i></summary>
+        <div id="items" class="fr-items mt-3"></div>
+      </details>
+    </div>
+
+    <!-- Titles -->
+    <div class="glass-card rounded-3xl p-5 space-y-3">
+      <div class="section-label" style="margin:0"><span>Titles in this franchise</span><span id="titles-count" class="muted"></span></div>
+      <div id="titles" class="space-y-1.5"></div>
+      <div class="fr-row flex-wrap">
+        <select id="pick-type" class="field fr-select" aria-label="Type"><option value="tv">Series</option><option value="movie">Movie</option></select>
+        <input id="pick-query" type="search" class="field px-3 py-2" style="flex:1 1 12rem" placeholder="Add a title from the library" oninput="searchLibrary()" aria-label="Search the library">
+      </div>
+      <div id="pick-results" class="space-y-1.5"></div>
+    </div>
+
+    <!-- Not in library -->
+    <details class="fr-fold glass-card rounded-3xl p-5" id="missing-fold">
+      <summary><span class="font-medium" id="missing-title">Not in the library</span><i class="fa-solid fa-chevron-down muted text-xs"></i></summary>
+      <p class="muted text-sm mt-3">AniList lists these as part of the franchise, but the library has no title with their AniList id.</p>
+      <div id="missing" class="mt-3 space-y-1"></div>
+    </details>
+  </section>
+</div>
+
+<script>
+let franchises = [];
+let detail = null;          // payload of GET /api/franchises/{id}
+let orderType = '';         // tab shown
+let entries = [];           // entries being edited
+let savedEntries = '';      // JSON of the entries as loaded
+let tokens = [];
+let previewTimer = null;
+let detectTimer = null;
+let searchTimer = null;
+
+const ORDER_HELP = {
+  recommended: 'The order to watch in. Automatic (story order from AniList relations) until you save your own.',
+  release: 'Sorted by air date, episode by episode. Always computed from the library; it cannot be edited.',
+  chronological: 'In-universe timeline. Only exists once you save it.',
+  custom: 'A free order of your own.',
+};
+
+async function api(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail || data.message || `Request failed (${res.status})`;
+    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  }
+  return data;
+}
+const send = (url, method, body) => api(url, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+const fail = (e) => showToast(e.message || String(e), 'error', 'Franchises', 5000);
+const pad = (n) => String(n).padStart(2, '0');
+const epTag = (s, e) => `S${pad(s)}E${pad(e)}`;
+const refKey = (o) => `${o.media_type}:${o.tmdb_id}`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/* ───────────── List ───────────── */
+
+async function loadList() {
+  try {
+    const data = await api('/api/franchises');
+    franchises = data.franchises || [];
+    renderList();
+    showDetection(data.detection);
+  } catch (e) { fail(e); }
+}
+
+function renderList() {
+  const box = document.getElementById('list');
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  const shown = franchises.filter(f => !q || f.name.toLowerCase().includes(q));
+  if (!shown.length) {
+    box.innerHTML = `<div class="glass-card rounded-3xl p-8 text-center muted">${franchises.length
+      ? 'No franchise matches the search.'
+      : 'No franchises yet. Press “Find franchises” to group the anime in the library.'}</div>`;
+    return;
+  }
+  box.innerHTML = shown.map(f => `
+    <button type="button" class="fr-card" onclick="openFranchise('${escapeHtml(f.id)}')">
+      <span class="min-w-0 flex-1">
+        <span class="block font-medium truncate">${escapeHtml(f.name)}</span>
+        <span class="block muted text-sm">${[f.series ? `${f.series} series` : '', f.movies ? plural(f.movies, 'movie') : ''].filter(Boolean).join(' · ') || 'No titles'}${f.not_in_library ? ` · ${f.not_in_library} not in the library` : ''}</span>
+      </span>
+      <span class="flex flex-wrap justify-end gap-1.5">
+        ${f.curated.length ? `<span class="fr-chip on"><i class="fa-solid fa-pen-ruler"></i> ${f.curated.length} saved order${f.curated.length === 1 ? '' : 's'}</span>` : ''}
+        ${f.addon_visible ? '<span class="fr-chip on"><i class="fa-solid fa-tv"></i> In add-on</span>' : ''}
+        ${f.source === 'manual' ? '<span class="fr-chip">Hand-made</span>' : ''}
+        ${f.has_cycle ? '<span class="fr-chip warn" title="AniList relations form a loop; the order may need a look">Loop</span>' : ''}
+      </span>
+      <i class="fa-solid fa-chevron-right muted text-xs"></i>
+    </button>`).join('');
+}
+
+function showList() {
+  detail = null;
+  history.replaceState(null, '', '/franchises');
+  document.getElementById('detail-view').classList.add('hidden');
+  document.getElementById('list-view').classList.remove('hidden');
+  loadList();
+}
+
+async function createFranchise() {
+  const name = prompt('Name of the new franchise');
+  if (!name || !name.trim()) return;
+  try {
+    const data = await send('/api/franchises', 'POST', { name });
+    showToast(data.message, 'success');
+    openFranchise(data.franchise.id);
+  } catch (e) { fail(e); }
+}
+
+/* ───────────── Detection ───────────── */
+
+function showDetection(state) {
+  const box = document.getElementById('detect-status');
+  const btn = document.getElementById('detect-btn');
+  if (!state || state.status === 'idle') { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.classList.toggle('warn', state.status === 'error');
+  btn.disabled = !!state.running;
+  if (state.running) {
+    box.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Reading relations from AniList. This can take a few minutes for a large library.';
+    return;
+  }
+  if (state.status === 'error') { box.textContent = `Finding franchises failed: ${state.error || 'unknown error'}`; return; }
+  const r = state.result || {};
+  const parts = [`${plural(r.created || 0, 'franchise')} created`, `${r.updated || 0} updated`, `${r.unchanged || 0} unchanged`, `${plural(r.requests || 0, 'AniList request')}`];
+  let text = `Last run: ${parts.join(', ')}.`;
+  if (r.incomplete) text += ` Stopped at the request limit with ${r.pending} title${r.pending === 1 ? '' : 's'} left; run it again to continue.`;
+  if ((r.failed || []).length) text += ` AniList did not answer for ${plural(r.failed.length, 'title')}.`;
+  const without = r.without_id || [];
+  if (without.length) text += ` ${plural(without.length, 'anime title')} without an AniList id ${without.length === 1 ? 'was' : 'were'} skipped: ${without.slice(0, 8).map(w => w.title).join(', ')}${without.length > 8 ? '…' : ''}.`;
+  box.textContent = text;
+}
+
+async function detect(onlyThis) {
+  try {
+    const body = onlyThis && detail ? { franchise_id: detail.franchise.id } : {};
+    const data = await send('/api/franchises/detect', 'POST', body);
+    showToast(data.message || 'Started.', 'info');
+    showDetection(data.detection);
+    pollDetection();
+  } catch (e) { fail(e); }
+}
+
+function pollDetection() {
+  clearTimeout(detectTimer);
+  detectTimer = setTimeout(async () => {
+    try {
+      const data = await api('/api/franchises/detect/status');
+      showDetection(data.detection);
+      if (data.detection && data.detection.running) return pollDetection();
+      if (detail) {
+        if (data.detection && data.detection.status === 'error') showToast(data.detection.error || 'Refresh failed.', 'error');
+        else showToast('Relations refreshed.', 'success');
+        openFranchise(detail.franchise.id, orderType);
+      } else loadList();
+    } catch (e) { fail(e); }
+  }, 2000);
+}
+
+/* ───────────── Detail ───────────── */
+
+async function openFranchise(id, order) {
+  try {
+    const data = await api(`/api/franchises/${encodeURIComponent(id)}${order ? `?order=${encodeURIComponent(order)}` : ''}`);
+    history.replaceState(null, '', `/franchises?id=${encodeURIComponent(id)}`);
+    document.getElementById('list-view').classList.add('hidden');
+    document.getElementById('detail-view').classList.remove('hidden');
+    applyDetail(data);
+  } catch (e) { fail(e); showList(); }
+}
+
+function applyDetail(data) {
+  detail = data;
+  orderType = data.order.order;
+  entries = JSON.parse(JSON.stringify(data.order.entries || []));
+  savedEntries = JSON.stringify(entries);
+  renderHeader();
+  renderTabs();
+  renderOrder(data.order);
+  renderTitles();
+  renderMissing();
+  fillAdder();
+  fillPlaylistControls();
+}
+
+function renderHeader() {
+  const f = detail.franchise;
+  document.getElementById('d-name').textContent = f.name;
+  const bits = [plural(f.titles, 'title')];
+  if (f.source === 'manual') bits.push('hand-made');
+  if (f.synced_at) bits.push(`relations read ${new Date(f.synced_at).toLocaleDateString()}`);
+  if (f.has_cycle) bits.push('AniList relations form a loop, check the order');
+  document.getElementById('d-sub').textContent = bits.join(' · ');
+  document.getElementById('d-addon').checked = f.addon_visible;
+  document.getElementById('d-sync').checked = f.auto_sync;
+  document.getElementById('d-sync-wrap').classList.toggle('hidden', f.source === 'manual');
+  document.getElementById('d-refresh').classList.toggle('hidden', f.source === 'manual');
+  document.getElementById('d-default').innerHTML = detail.order_types.map(t =>
+    `<option value="${t.id}" ${t.id === f.default_order ? 'selected' : ''}>${escapeHtml(t.label)}</option>`).join('');
+}
+
+function renderTabs() {
+  const curated = new Set(detail.franchise.curated);
+  document.getElementById('order-tabs').innerHTML = detail.order_types.map(t => `
+    <button type="button" role="tab" aria-selected="${t.id === orderType}" title="${escapeHtml(ORDER_HELP[t.id] || '')}" onclick="switchOrder('${t.id}')">
+      ${escapeHtml(t.label)}${curated.has(t.id) ? ' <i class="fa-solid fa-circle-check text-xs" title="Saved by you"></i>' : ''}
+    </button>`).join('');
+}
+
+function isDirty() { return JSON.stringify(entries) !== savedEntries; }
+
+async function switchOrder(type) {
+  if (type === orderType) return;
+  if (isDirty() && !confirm('Leave this order without saving the changes?')) return;
+  await openFranchise(detail.franchise.id, type);
+}
+
+function titleOf(entry) {
+  const t = (detail.titles || []).find(x => refKey(x) === refKey(entry));
+  return t ? t.title : `${entry.media_type} ${entry.tmdb_id}`;
+}
+
+function entryLabel(entry) {
+  const name = escapeHtml(titleOf(entry));
+  if (entry.kind === 'episode') return `${name} <span class="muted">${epTag(entry.season, entry.episode)}</span>`;
+  if (entry.kind === 'range') return `${name} <span class="muted">${epTag(entry.from_season, entry.from_episode)} to ${epTag(entry.to_season, entry.to_episode)}</span>`;
+  return `${name} <span class="muted">${entry.media_type === 'movie' ? 'movie' : 'all episodes'}</span>`;
+}
+
+function renderOrder(order, previewOnly) {
+  const editable = (detail.order_types.find(t => t.id === orderType) || {}).editable;
+  const dirty = isDirty();
+
+  document.getElementById('order-count').textContent = `${plural(order.count, 'item')} to play`;
+
+  const notice = document.getElementById('order-notice');
+  const messages = [];
+  if (!previewOnly && order.notice) messages.push(order.notice);
+  if (!previewOnly && ORDER_HELP[orderType]) messages.push(ORDER_HELP[orderType]);
+  notice.classList.toggle('hidden', !messages.length);
+  notice.innerHTML = messages.map(m => `<div>${escapeHtml(m)}</div>`).join('');
+
+  const problems = order.problems || [];
+  const badEntries = new Set(problems.map(p => p.entry).filter(n => n !== undefined && n !== null));
+  document.getElementById('order-problems').innerHTML = problems.map(p =>
+    `<div class="fr-note warn"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(p.detail || p.type)}</div>`).join('');
+
+  // editor
+  document.getElementById('editor-title').textContent = editable ? 'Order (top plays first)' : 'Order';
+  const state = document.getElementById('editor-state');
+  state.className = 'fr-chip' + (dirty ? ' warn' : (detail.order.curated && !detail.order.fallback ? ' on' : ''));
+  state.textContent = dirty ? 'Not saved' : !editable ? 'Computed' : (detail.order.curated && !detail.order.fallback) ? 'Saved by you' : 'Automatic';
+
+  const perEntry = {};
+  (order.items || []).forEach(i => { if (i.entry !== undefined && i.entry !== null) perEntry[i.entry] = (perEntry[i.entry] || 0) + 1; });
+
+  document.getElementById('entries').innerHTML = entries.length ? entries.map((e, i) => `
+    <div class="fr-row ${badEntries.has(i) ? 'bad' : ''}">
+      ${editable ? `<input type="number" class="field fr-pos" min="1" max="${entries.length}" value="${i + 1}" aria-label="Position" onchange="moveTo(${i}, this.value)">` : `<span class="fr-idx">${i + 1}</span>`}
+      <span class="min-w-0 flex-1 truncate">${entryLabel(e)}</span>
+      <span class="muted text-xs shrink-0">${perEntry[i] !== undefined ? plural(perEntry[i], 'item') : ''}</span>
+      ${editable ? `
+        <button type="button" class="fr-mini" ${i === 0 ? 'disabled' : ''} onclick="move(${i}, -1)" aria-label="Move up"><i class="fa-solid fa-arrow-up"></i></button>
+        <button type="button" class="fr-mini" ${i === entries.length - 1 ? 'disabled' : ''} onclick="move(${i}, 1)" aria-label="Move down"><i class="fa-solid fa-arrow-down"></i></button>
+        <button type="button" class="fr-mini danger" onclick="removeEntry(${i})" aria-label="Remove from the order"><i class="fa-solid fa-xmark"></i></button>` : ''}
+    </div>`).join('') : '<div class="muted text-sm">Nothing in this order yet.</div>';
+
+  const unplaced = order.unplaced || [];
+  document.getElementById('unplaced').innerHTML = unplaced.map(u => `
+    <div class="fr-row bad">
+      <span class="min-w-0 flex-1 truncate"><i class="fa-solid fa-circle-exclamation" style="color:var(--danger)"></i> ${escapeHtml(u.title || '')} <span class="muted">is in the franchise but not in this order</span></span>
+      ${editable ? `<button type="button" class="btn-ghost fr-btn" onclick="appendTitle('${u.media_type}', ${Number(u.tmdb_id)})">Add at the end</button>` : ''}
+    </div>`).join('');
+
+  document.getElementById('adder').classList.toggle('hidden', !editable);
+  document.getElementById('save-btn').classList.toggle('hidden', !editable);
+  document.getElementById('save-btn').disabled = !dirty;
+  document.getElementById('revert-btn').classList.toggle('hidden', !editable || !dirty);
+  document.getElementById('release-seed-btn').classList.toggle('hidden', !editable);
+  document.getElementById('reset-btn').classList.toggle('hidden', !editable || !detail.franchise.curated.includes(orderType));
+
+  // expanded items
+  const items = order.items || [];
+  document.getElementById('items-title').textContent = `Episodes in this order (${items.length})`;
+  document.getElementById('items').innerHTML = items.map((it, n) => `
+    <div class="fr-item">
+      <span class="fr-idx">${n + 1}</span>
+      <span class="min-w-0 flex-1">${escapeHtml(it.title)}${it.media_type === 'tv' ? ` <span class="muted">${epTag(it.season, it.episode)}</span> ${escapeHtml(it.episode_title || '')}` : ''}</span>
+      <span class="muted text-xs shrink-0">${it.released ? `${it.date_estimated ? '≈ ' : ''}${escapeHtml(it.released)}` : ''}</span>
+      <span class="muted text-xs shrink-0">${escapeHtml((it.qualities || []).filter(Boolean).join(' / '))}</span>
+    </div>`).join('') || '<div class="muted text-sm">Nothing to play.</div>';
+}
+
+/* ───────────── Editing ───────────── */
+
+function changed() {
+  renderOrder({ ...detail.order, count: detail.order.count, problems: [], unplaced: [], items: [] }, true);
+  document.getElementById('order-count').textContent = 'Checking…';
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(preview, 350);
+}
+
+async function preview() {
+  if (!detail) return;
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}/preview`, 'POST', { entries });
+    const placed = new Set(entries.map(refKey));
+    const unplaced = (detail.titles || []).filter(t => t.exists && !placed.has(refKey(t)));
+    renderOrder({ ...data, unplaced }, true);
+  } catch (e) {
+    document.getElementById('order-count').textContent = '';
+    document.getElementById('order-problems').innerHTML = `<div class="fr-note warn">${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function move(index, step) {
+  const target = index + step;
+  if (target < 0 || target >= entries.length) return;
+  [entries[index], entries[target]] = [entries[target], entries[index]];
+  changed();
+}
+
+function moveTo(index, value) {
+  let target = Math.round(Number(value)) - 1;
+  if (!Number.isFinite(target)) return changed();
+  target = Math.max(0, Math.min(entries.length - 1, target));
+  const [entry] = entries.splice(index, 1);
+  entries.splice(target, 0, entry);
+  changed();
+}
+
+function removeEntry(index) { entries.splice(index, 1); changed(); }
+
+function appendTitle(mediaType, tmdbId) {
+  const t = detail.titles.find(x => x.media_type === mediaType && x.tmdb_id === tmdbId);
+  if (!t) return;
+  entries.push({ kind: 'title', media_type: t.media_type, tmdb_id: t.tmdb_id, db_index: t.db_index });
+  changed();
+}
+
+function fillAdder() {
+  const select = document.getElementById('add-title');
+  const usable = (detail.titles || []).filter(t => t.exists);
+  select.innerHTML = usable.map(t => `<option value="${refKey(t)}">${escapeHtml(t.title)}${t.media_type === 'movie' ? ' (movie)' : ''}</option>`).join('');
+  onAddTitleChange();
+}
+
+function addTitle() {
+  return (detail.titles || []).find(t => refKey(t) === document.getElementById('add-title').value);
+}
+
+function onAddTitleChange() {
+  const t = addTitle();
+  const kindSelect = document.getElementById('add-kind');
+  const isSeries = !!t && t.media_type === 'tv';
+  kindSelect.querySelectorAll('option').forEach(o => { o.disabled = !isSeries && o.value !== 'title'; });
+  if (!isSeries) kindSelect.value = 'title';
+  const kind = kindSelect.value;
+  const from = document.getElementById('add-from');
+  const to = document.getElementById('add-to');
+  const options = isSeries ? (t.episodes || []).map(e =>
+    `<option value="${e[0]}:${e[1]}">${epTag(e[0], e[1])}${e[2] ? ' ' + escapeHtml(String(e[2]).slice(0, 40)) : ''}</option>`).join('') : '';
+  from.innerHTML = options;
+  to.innerHTML = options;
+  if (to.options.length) to.selectedIndex = to.options.length - 1;
+  // Specials (season 0) sort first; start at the first regular episode instead
+  const firstRegular = isSeries ? (t.episodes || []).findIndex(e => Number(e[0]) > 0) : -1;
+  if (firstRegular > 0) from.selectedIndex = firstRegular;
+  from.classList.toggle('hidden', kind === 'title');
+  to.classList.toggle('hidden', kind !== 'range');
+  document.getElementById('add-to-label').classList.toggle('hidden', kind !== 'range');
+}
+
+function addEntry() {
+  const t = addTitle();
+  if (!t) return showToast('Add a title to the franchise first.', 'error');
+  const kind = document.getElementById('add-kind').value;
+  const entry = { kind, media_type: t.media_type, tmdb_id: t.tmdb_id, db_index: t.db_index };
+  if (kind !== 'title') {
+    const from = document.getElementById('add-from').value.split(':').map(Number);
+    if (from.length !== 2) return showToast('This title has no episodes in the library.', 'error');
+    if (kind === 'episode') { entry.season = from[0]; entry.episode = from[1]; }
+    else {
+      const to = document.getElementById('add-to').value.split(':').map(Number);
+      Object.assign(entry, { from_season: from[0], from_episode: from[1], to_season: to[0], to_episode: to[1] });
+    }
+  }
+  entries.push(entry);
+  changed();
+}
+
+function revertEdits() {
+  entries = JSON.parse(savedEntries);
+  renderOrder(detail.order);
+}
+
+async function seedFromRelease() {
+  if (entries.length && !confirm('Replace what is in the editor with the release order? Nothing is saved until you press “Save order”.')) return;
+  try {
+    const data = await api(`/api/franchises/${encodeURIComponent(detail.franchise.id)}?order=release`);
+    entries = JSON.parse(JSON.stringify(data.order.entries || []));
+    changed();
+  } catch (e) { fail(e); }
+}
+
+async function saveOrder() {
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}/orders/${orderType}`, 'PUT', { entries });
+    showToast(data.message, 'success');
+    applyDetail(data);
+  } catch (e) { fail(e); }
+}
+
+async function resetOrder() {
+  if (!confirm('Remove the order you saved here? The automatic order is used again.')) return;
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}/orders/${orderType}`, 'DELETE');
+    showToast(data.message, 'success');
+    applyDetail(data);
+  } catch (e) { fail(e); }
+}
+
+/* ───────────── Franchise settings ───────────── */
+
+async function saveFlag(key, value) {
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}`, 'PUT', { [key]: value });
+    detail.franchise = data.franchise;
+    renderHeader();
+    showToast(data.message, 'success');
+  } catch (e) { fail(e); renderHeader(); }
+}
+
+async function renameFranchise() {
+  const name = prompt('Franchise name', detail.franchise.name);
+  if (!name || !name.trim() || name.trim() === detail.franchise.name) return;
+  await saveFlag('name', name);
+}
+
+async function deleteFranchise() {
+  if (!confirm(`Delete the franchise “${detail.franchise.name}”? The titles and their files are not touched.`)) return;
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}`, 'DELETE');
+    showToast(data.message, 'success');
+    showList();
+  } catch (e) { fail(e); }
+}
+
+/* ───────────── Titles ───────────── */
+
+function renderTitles() {
+  const titles = detail.titles || [];
+  document.getElementById('titles-count').textContent = titles.length;
+  document.getElementById('titles').innerHTML = titles.map(t => {
+    const count = t.media_type === 'tv' ? plural((t.episodes || []).length, 'episode') : plural(t.files || 0, 'file');
+    const href = `/media/edit?tmdb_id=${encodeURIComponent(t.tmdb_id)}&db_index=${encodeURIComponent(t.db_index)}&media_type=${t.media_type}`;
+    return `
+    <div class="fr-row ${t.exists ? '' : 'bad'}">
+      <span class="min-w-0 flex-1 truncate">
+        ${t.exists ? `<a href="${href}" class="hover:underline">${escapeHtml(t.title)}</a>` : escapeHtml(t.title)}
+        <span class="muted text-sm">${[t.format, t.year, t.exists ? count : 'no longer in the library'].filter(Boolean).map(x => escapeHtml(String(x))).join(' · ')}</span>
+      </span>
+      ${t.manual ? '<span class="fr-chip">Added by you</span>' : ''}
+      ${t.shared_id ? '<span class="fr-chip warn" title="Another library title has the same AniList id">Shared id</span>' : ''}
+      <button type="button" class="fr-mini danger" onclick="removeTitle('${t.media_type}', ${Number(t.tmdb_id)})" aria-label="Remove from the franchise"><i class="fa-solid fa-xmark"></i></button>
+    </div>`;
+  }).join('') || '<div class="muted text-sm">No titles yet. Add one from the library below.</div>';
+}
+
+async function removeTitle(mediaType, tmdbId) {
+  const t = detail.titles.find(x => x.media_type === mediaType && x.tmdb_id === tmdbId);
+  if (!confirm(`Take “${t ? t.title : tmdbId}” out of this franchise? It stays in the library, and it is not added back when franchises are found again.`)) return;
+  if (isDirty() && !confirm('The order has changes that are not saved; they will be lost. Continue?')) return;
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}/titles/${mediaType}/${tmdbId}`, 'DELETE');
+    showToast(data.message, 'success');
+    applyDetail(data);
+  } catch (e) { fail(e); }
+}
+
+function searchLibrary() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const box = document.getElementById('pick-results');
+    const query = document.getElementById('pick-query').value.trim();
+    if (query.length < 2) { box.innerHTML = ''; return; }
+    try {
+      const type = document.getElementById('pick-type').value;
+      const data = await api(`/api/custom-catalogs/search-media?query=${encodeURIComponent(query)}&media_type=${type}&page_size=20`);
+      const have = new Set((detail.titles || []).map(refKey));
+      const found = data.results || [];
+      box.innerHTML = found.length ? found.map(r => {
+        const mediaType = r.media_type === 'movie' ? 'movie' : 'tv';
+        const inside = have.has(`${mediaType}:${r.tmdb_id}`);
+        return `
+        <div class="fr-row">
+          <span class="min-w-0 flex-1 truncate">${escapeHtml(r.title || '')} <span class="muted text-sm">${escapeHtml(String(r.release_year || r.year || ''))}</span></span>
+          ${inside ? '<span class="fr-chip on">In this franchise</span>'
+                   : `<button type="button" class="btn-ghost fr-btn" onclick="addTitleToFranchise('${mediaType}', ${Number(r.tmdb_id)}, ${Number(r.db_index) || 1})"><i class="fa-solid fa-plus"></i> Add</button>`}
+        </div>`;
+      }).join('') : '<div class="muted text-sm">Nothing in the library matches.</div>';
+    } catch (e) { fail(e); }
+  }, 300);
+}
+
+async function addTitleToFranchise(mediaType, tmdbId, dbIndex) {
+  if (isDirty() && !confirm('The order has changes that are not saved; they will be lost. Continue?')) return;
+  try {
+    const data = await send(`/api/franchises/${encodeURIComponent(detail.franchise.id)}/titles`, 'POST', { media_type: mediaType, tmdb_id: tmdbId, db_index: dbIndex });
+    showToast(data.message, 'success');
+    applyDetail(data);
+    searchLibrary();
+  } catch (e) { fail(e); }
+}
+
+function renderMissing() {
+  const missing = detail.missing || [];
+  document.getElementById('missing-fold').classList.toggle('hidden', !missing.length);
+  document.getElementById('missing-title').textContent = `Not in the library (${missing.length})`;
+  document.getElementById('missing').innerHTML = missing.map(m => `
+    <div class="fr-item">
+      <span class="min-w-0 flex-1">${escapeHtml(m.title || `AniList ${m.anilist_id}`)}</span>
+      <span class="muted text-xs shrink-0">${[m.format, m.start_date || m.year].filter(Boolean).map(x => escapeHtml(String(x))).join(' · ')}</span>
+      ${m.anilist_id ? `<a class="muted text-xs shrink-0 hover:underline" href="https://anilist.co/anime/${Number(m.anilist_id)}" target="_blank" rel="noopener">AniList</a>` : ''}
+    </div>`).join('');
+}
+
+/* ───────────── Playlist ───────────── */
+
+function fillPlaylistControls() {
+  const quality = document.getElementById('pl-quality');
+  const keep = quality.value;
+  quality.innerHTML = '<option value="">Best available quality</option>' +
+    (detail.qualities || []).map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join('');
+  if ([...quality.options].some(o => o.value === keep)) quality.value = keep;
+  const token = document.getElementById('pl-token');
+  const keepToken = token.value;
+  token.innerHTML = '<option value="">Token: automatic</option>' +
+    tokens.map(t => `<option value="${escapeHtml(t.token)}">Token: ${escapeHtml(t.name || t.token.slice(0, 8))}</option>`).join('');
+  if ([...token.options].some(o => o.value === keepToken)) token.value = keepToken;
+  updatePlaylistLinks();
+}
+
+function playlistLink(withToken) {
+  const params = new URLSearchParams({ franchise_id: detail.franchise.id, order: orderType });
+  const quality = document.getElementById('pl-quality').value;
+  if (quality) params.set('quality', quality);
+  const token = document.getElementById('pl-token').value;
+  if (withToken && token) params.set('token', token);
+  return `/api/media/playlist/franchise.m3u8?${params.toString()}`;
+}
+
+function updatePlaylistLinks() {
+  if (detail) document.getElementById('pl-download').href = playlistLink(true);
+}
+
+async function copyPlaylistLink() {
+  if (isDirty()) showToast('The link plays the saved order, not the changes in the editor.', 'info', '', 4000);
+  const url = location.origin + playlistLink(true);
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast(document.getElementById('pl-token').value ? 'Playlist link copied.' : 'Copied. Without a token the link only works in this signed-in browser.', 'success', '', 4000);
+  } catch (e) { prompt('Copy the playlist link', url); }
+}
+
+async function loadTokens() {
+  try {
+    const data = await api('/api/admin/access/tokens');
+    tokens = (data.tokens || []).filter(t => t.token);
+  } catch (e) { tokens = []; }
+}
+
+window.addEventListener('beforeunload', (event) => {
+  if (detail && isDirty()) { event.preventDefault(); event.returnValue = ''; }
+});
+
+(async function init() {
+  await loadTokens();
+  const id = new URLSearchParams(location.search).get('id');
+  if (id) openFranchise(id);
+  else loadList();
+  try {
+    const data = await api('/api/franchises/detect/status');
+    if (data.detection && data.detection.running) { showDetection(data.detection); pollDetection(); }
+  } catch (e) {}
+})();
+</script>
+{% endblock %}

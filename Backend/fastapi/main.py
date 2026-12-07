@@ -133,6 +133,22 @@ from Backend.fastapi.routes.api_routes import (
     gap_check_api,
     gap_apply_api,
 )
+from Backend.fastapi.routes.franchise_routes import (
+    add_franchise_member_api,
+    create_franchise_api,
+    delete_franchise_api,
+    detect_franchises_api,
+    detect_status_api,
+    export_franchise_m3u_api,
+    get_franchise_api,
+    list_franchises_api,
+    media_franchises_api,
+    preview_franchise_order_api,
+    remove_franchise_member_api,
+    reset_franchise_order_api,
+    save_franchise_order_api,
+    update_franchise_api,
+)
 from Backend.fastapi.routes.stream_routes import decay_client_failures
 from Backend.fastapi.routes.stream_routes import router as stream_router
 from Backend.fastapi.routes.stremio_routes import router as stremio_router
@@ -145,6 +161,7 @@ from Backend.fastapi.routes.template_routes import (
     admin_subscriptions_page,
     public_request_page,
     custom_catalogs_page,
+    franchises_page,
     dashboard_page,
     edit_media_page,
     login_page,
@@ -411,6 +428,82 @@ async def export_media_m3u_playlist(
     _: bool = Depends(require_playlist_access),
 ):
     return await export_m3u_playlist_api(tmdb_id, db_index, media_type, season, episode, quality_id, token)
+
+# Anime franchises: titles that belong together, and the order to watch them in.
+# Who is asking for a playlist: the token record for a token, None for a signed-in admin.
+async def playlist_viewer(request: Request, token: str | None = Query(None)) -> dict | None:
+    if token:
+        return await verify_token(token)
+    await require_auth(request)
+    return None
+
+@app.get("/api/media/playlist/franchise.m3u8")
+@app.get("/api/media/playlist/franchise.m3u")
+@app.get("/media/playlist/franchise.m3u")
+async def export_franchise_m3u_playlist(
+    franchise_id: str,
+    order: str | None = Query(None, pattern="^(default|recommended|release|chronological|custom)$"),
+    quality: str | None = Query(None, max_length=40),
+    token: str | None = Query(None),
+    viewer: dict | None = Depends(playlist_viewer),
+):
+    return await export_franchise_m3u_api(franchise_id, order, quality, token, viewer)
+
+@app.get("/franchises", response_class=HTMLResponse)
+async def franchises(request: Request, _: bool = Depends(require_auth)):
+    return await franchises_page(request, _)
+
+@app.get("/api/franchises")
+async def list_franchises(query: str = Query(""), _: bool = Depends(require_auth)):
+    return await list_franchises_api(query)
+
+@app.post("/api/franchises")
+async def create_franchise(payload: dict, _: bool = Depends(require_auth)):
+    return await create_franchise_api(payload)
+
+@app.post("/api/franchises/detect")
+async def detect_franchises(payload: dict | None = None, _: bool = Depends(require_auth)):
+    return await detect_franchises_api(payload)
+
+@app.get("/api/franchises/detect/status")
+async def detect_franchises_status(_: bool = Depends(require_auth)):
+    return await detect_status_api()
+
+@app.get("/api/franchises/by-media")
+async def franchises_of_media(tmdb_id: int, media_type: str = Query("tv", pattern="^(movie|tv)$"), _: bool = Depends(require_auth)):
+    return await media_franchises_api(tmdb_id, media_type)
+
+@app.get("/api/franchises/{franchise_id}")
+async def get_franchise(franchise_id: str, order: str | None = Query(None), _: bool = Depends(require_auth)):
+    return await get_franchise_api(franchise_id, order)
+
+@app.put("/api/franchises/{franchise_id}")
+async def update_franchise(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
+    return await update_franchise_api(franchise_id, payload)
+
+@app.delete("/api/franchises/{franchise_id}")
+async def delete_franchise(franchise_id: str, _: bool = Depends(require_auth)):
+    return await delete_franchise_api(franchise_id)
+
+@app.post("/api/franchises/{franchise_id}/preview")
+async def preview_franchise_order(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
+    return await preview_franchise_order_api(franchise_id, payload)
+
+@app.put("/api/franchises/{franchise_id}/orders/{order_type}")
+async def save_franchise_order(franchise_id: str, order_type: str, payload: dict, _: bool = Depends(require_auth)):
+    return await save_franchise_order_api(franchise_id, order_type, payload)
+
+@app.delete("/api/franchises/{franchise_id}/orders/{order_type}")
+async def reset_franchise_order(franchise_id: str, order_type: str, _: bool = Depends(require_auth)):
+    return await reset_franchise_order_api(franchise_id, order_type)
+
+@app.post("/api/franchises/{franchise_id}/titles")
+async def add_franchise_member(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
+    return await add_franchise_member_api(franchise_id, payload)
+
+@app.delete("/api/franchises/{franchise_id}/titles/{media_type}/{tmdb_id}")
+async def remove_franchise_member(franchise_id: str, media_type: str, tmdb_id: int, _: bool = Depends(require_auth)):
+    return await remove_franchise_member_api(franchise_id, media_type, tmdb_id)
 
 @app.post("/api/admin/tools/caption-helper")
 async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(require_auth)):

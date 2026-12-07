@@ -125,6 +125,11 @@ query ($id: Int) {
           status
           episodes
           seasonYear
+          startDate {
+            year
+            month
+            day
+          }
         }
       }
     }
@@ -289,7 +294,16 @@ async def get_anilist_by_id(anilist_id: int) -> Optional[Dict[str, Any]]:
     return None
 
 
-async def get_anilist_relations(anilist_id: int) -> Optional[List[Dict[str, Any]]]:
+def _start_date_text(start: Optional[Dict[str, Any]]) -> Optional[str]:
+    """ "2007-02-15", or "2007" when AniList only knows the year, else None."""
+    if not start or not start.get("year"):
+        return None
+    if start.get("month") and start.get("day"):
+        return f"{int(start['year']):04d}-{int(start['month']):02d}-{int(start['day']):02d}"
+    return f"{int(start['year']):04d}"
+
+
+async def get_anilist_relations(anilist_id: int, fresh: bool = False) -> Optional[List[Dict[str, Any]]]:
     """Fetch AniList relations (prequel, sequel, side story, etc.) for an anime.
 
     Returns a list of dicts like:
@@ -305,22 +319,23 @@ async def get_anilist_relations(anilist_id: int) -> Optional[List[Dict[str, Any]
             "status": "Finished Airing",
             "episodes": 24,
             "season_year": 2024,
+            "start_date": "2024-04-06",   # or "2024", or None
         }
-    Returns None if no relations data or on error.
-    Unknown stays unknown: returns None, not an empty list, when AniList has no relations.
+    Returns an empty list when AniList lists no relations for the title, and None when
+    it could not be read (request failed, or AniList does not know the id). A failed
+    request is not remembered, so the next call tries again. ``fresh`` skips the copy
+    kept in memory and asks AniList again.
     """
     if not anilist_id:
         return None
 
     cache_key = f"relations::{anilist_id}"
-    if cache_key in _ID_CACHE:
-        cached = _ID_CACHE[cache_key]
-        return cached if cached is not None else None
+    if not fresh and cache_key in _ID_CACHE:
+        return _ID_CACHE[cache_key]
 
     payload = {"query": ANILIST_RELATIONS_QUERY, "variables": {"id": int(anilist_id)}}
     data = await _rate_limited_post(payload)
     if not data:
-        _ID_CACHE[cache_key] = None
         return None
 
     media = data.get("data", {}).get("Media")
@@ -347,7 +362,8 @@ async def get_anilist_relations(anilist_id: int) -> Optional[List[Dict[str, Any]
             "status": node.get("status"),
             "episodes": node.get("episodes"),
             "season_year": node.get("seasonYear"),
+            "start_date": _start_date_text(node.get("startDate")),
         })
 
-    _ID_CACHE[cache_key] = results if results else None
+    _ID_CACHE[cache_key] = results
     return results

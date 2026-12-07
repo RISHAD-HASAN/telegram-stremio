@@ -46,6 +46,35 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   catalog carries the name followed by "Popular". Empty keeps the built-in
   names. The catalog IDs do not change, so the row order and the hidden rows
   set in the app stay as they are.
+- Franchises (new page in the panel): anime that belong together, found
+  through the relations AniList lists between titles (prequel, sequel, side
+  story, spin-off and the like). Similar names alone never group two titles.
+  Titles outside the library connect two that are in it and are listed as
+  "not in the library". AniList is read only by "Find franchises" and after
+  a library sync, at most once per title in 14 days; opening a franchise or
+  a playlist never calls it. Finding franchises again keeps what was done
+  by hand (a saved order, a typed name, titles added, titles removed), and
+  drops no title when AniList could not be read completely.
+- Four orders per franchise. Recommended is the story order from AniList
+  until you save your own; Release sorts every episode and movie by air date
+  and says how many dates it had to estimate; Chronological and Custom exist
+  once you save them, and fall back to Recommended, saying so, until then.
+  A saved order is a list of whole titles, episode ranges and single
+  episodes, so a movie can sit between two episodes. The editor shows what
+  the order will play before it is saved and reports entries that add
+  nothing, episodes without a file, and titles the order leaves out.
+- One playlist for a whole franchise:
+  `/api/media/playlist/franchise.m3u8?franchise_id=...&order=...&quality=...`.
+  It uses the same links, subtitles and split-file handling as the per-title
+  playlist. With `token=` it lists only what that token may see; without one
+  it needs an admin session. Files the link checker found removed from
+  Telegram are left out.
+- A franchise switched on with "Show in the add-on" appears in Stremio and
+  Nuvio as one series holding the whole franchise in its default order, so
+  "next episode" runs from one title into the next, and as a "Franchises"
+  catalog that lists its titles in watch order. The Nuvio collection
+  "Franchises & Universes" gets a folder per franchise. Nothing is shown
+  until a franchise is switched on.
 
 ### Changed
 
@@ -63,6 +92,11 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   "Telegram Popular". Nuvio and Stremio title a home row with the catalog
   name and the type only ("Popular - Movie"), which did not tell the rows of
   this add-on from those of another. The catalog IDs are unchanged.
+- The watch-order group written by `tools/indexer.py` is now named after the
+  lowest AniList id of the franchise (`anilist-20`), so it stays the same
+  from run to run; it used to be a running number.
+- A failed AniList relations request is no longer remembered until the next
+  restart; the next run asks again.
 
 ### Fixed
 

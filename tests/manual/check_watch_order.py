@@ -88,9 +88,9 @@ async def test_simple_franchise():
     builder._graph[("anilist", "200")].add(("anilist", "100"))
     builder._order_edges.append((("anilist", "100"), ("anilist", "200")))
     assignments = builder.build()
-    check("100 has group", assignments[("anilist", "100")]["watch_order_group"], "franchise_1")
+    check("100 has group", assignments[("anilist", "100")]["watch_order_group"], "anilist-100")
     check("100 index", assignments[("anilist", "100")]["watch_order_index"], 1)
-    check("200 has group", assignments[("anilist", "200")]["watch_order_group"], "franchise_1")
+    check("200 has group", assignments[("anilist", "200")]["watch_order_group"], "anilist-100")
     check("200 index", assignments[("anilist", "200")]["watch_order_index"], 2)
     print("  Done")
 
@@ -143,10 +143,10 @@ async def test_two_separate_franchises():
     builder._order_edges.append((("anilist", "3"), ("anilist", "4")))
     assignments = builder.build()
     check("Two groups", len({assignments[k]["watch_order_group"] for k in assignments}), 2)
-    check("1 in franchise_1", assignments[("anilist", "1")]["watch_order_group"], "franchise_1")
-    check("2 in franchise_1", assignments[("anilist", "2")]["watch_order_group"], "franchise_1")
-    check("3 in franchise_2", assignments[("anilist", "3")]["watch_order_group"], "franchise_2")
-    check("4 in franchise_2", assignments[("anilist", "4")]["watch_order_group"], "franchise_2")
+    check("1 in the first franchise", assignments[("anilist", "1")]["watch_order_group"], "anilist-1")
+    check("2 in the first franchise", assignments[("anilist", "2")]["watch_order_group"], "anilist-1")
+    check("3 in the second franchise", assignments[("anilist", "3")]["watch_order_group"], "anilist-3")
+    check("4 in the second franchise", assignments[("anilist", "4")]["watch_order_group"], "anilist-3")
     print("  Done")
 
 

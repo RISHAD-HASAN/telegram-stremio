@@ -204,6 +204,13 @@ async def custom_catalogs_page(request: Request, _: bool = Depends(require_auth)
     return templates.TemplateResponse(request=request, name="custom_catalogs.html", context=ctx)
 
 
+# Anime franchises and their watch orders (part of the Media section)
+async def franchises_page(request: Request, _: bool = Depends(require_auth)):
+    ctx = _base_context(request)
+    ctx["current_user"] = get_current_user(request)
+    return templates.TemplateResponse(request=request, name="franchises.html", context=ctx)
+
+
 # Tools shell (WebUI replacement for scan/rescan/dbcheck commands)
 async def tools_page(request: Request, _: bool = Depends(require_auth)):
     ctx = _base_context(request)

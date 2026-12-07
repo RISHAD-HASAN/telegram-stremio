@@ -21,6 +21,9 @@ from Backend.helper.metadata.providers.anilist import search_anilist
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
 
+# Most AniList lookups one background sync spends on franchise relations
+FRANCHISE_SYNC_REQUESTS = 60
+
 _sync_task: Optional[asyncio.Task] = None
 _sync_lock = asyncio.Lock()
 _pending_sync_deadline: float = 0.0
@@ -165,6 +168,15 @@ async def sync_all_server(
             except Exception as e:
                 LOGGER.error(f"[AutoSync] AniList sync failed: {e}")
                 results["anilist"] = {"status": "error", "error": str(e)}
+
+            # Group the anime into franchises with the ids that were just synced.
+            # Relations that are already stored cost no request; curated orders are kept.
+            try:
+                from Backend.helper.franchise import detect_franchises
+                results["franchises"] = await detect_franchises(db, max_requests=FRANCHISE_SYNC_REQUESTS)
+            except Exception as e:
+                LOGGER.error(f"[AutoSync] Franchise detection failed: {e}")
+                results["franchises"] = {"status": "error", "error": str(e)}
 
         # 2. Jellyfin Sync
         if sync_jellyfin and settings.jellyfin_auto_sync:

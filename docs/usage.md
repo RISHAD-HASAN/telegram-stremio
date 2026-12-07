@@ -168,6 +168,31 @@ On a title's page in Media Management, the playlist buttons download an
 opens M3U playlists can use it. The links inside contain an access token, so
 treat the file like a password.
 
+### Anime franchises
+
+The Franchises page groups anime that belong together and gives each group a
+watch order and one playlist.
+
+1. Give every anime an AniList id ("Sync AniList" on the title's page, or
+   the bulk sync in Tools). Titles are grouped only through the relations
+   AniList lists between them, never by similar names.
+2. Press "Find franchises". A large library can take a few minutes the first
+   time; relations are stored, so later runs read only what is new.
+3. Open a franchise. The Recommended order is automatic until you save your
+   own: move entries, or add a whole title, an episode range or a single
+   episode, for example to put a movie between two episodes. Release order
+   is computed from air dates and cannot be edited, but "Start from release
+   order" copies it into the editor.
+4. "Download M3U" gives one playlist of the whole franchise in the order
+   shown. Choose a token to get a link that opens outside the browser, for
+   example `mpv "<link>"`.
+5. "Show in the add-on" lists the franchise in Stremio and Nuvio as one
+   series with every episode and movie in order (each stretch from one
+   title is a season), and in a "Franchises" catalog. Reinstall or refresh
+   the add-on in the app after switching it on. Watched marks of the
+   franchise series are separate from those of the single titles, and
+   changing the order renumbers its episodes.
+
 ### WebDAV
 
 The library is available as a read-only WebDAV share at

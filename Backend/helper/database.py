@@ -93,6 +93,13 @@ class Database:
             except Exception as e:
                 LOGGER.error(f"Failed creating tracking indexes: {e}")
 
+            try:
+                await tracking["franchises"].create_index(
+                    [("members.tmdb_id", ASCENDING), ("members.media_type", ASCENDING)]
+                )
+            except Exception as e:
+                LOGGER.error(f"Failed creating franchise indexes: {e}")
+
         for db_key in list(self.dbs.keys()):
             if db_key.startswith("storage_"):
                 await self._ensure_storage_indexes(db_key)
@@ -2901,6 +2908,75 @@ class Database:
 
         updated_doc = await collection.find_one({"_id": source_id})
         return convert_objectid_to_str(updated_doc) if updated_doc else None
+
+    # ----- Anime franchises (watch order) -----
+    # A franchise lives in the tracking database, like a custom catalog, and points at
+    # titles by media_type + tmdb_id (+ db_index). Nothing is added to the titles.
+
+    # Every title that is anime or carries an AniList / MAL id, across the storage databases
+    async def list_anime_titles(self) -> List[dict]:
+        query = {"$or": [{"is_anime": True}, {"anilist_id": {"$gt": 0}}, {"mal_id": {"$gt": 0}}]}
+        projection = {"tmdb_id": 1, "title": 1, "release_year": 1, "anilist_id": 1, "mal_id": 1, "is_anime": 1}
+        titles: List[dict] = []
+        for index in range(1, self.current_db_index + 1):
+            storage = self.dbs.get(f"storage_{index}")
+            if storage is None:
+                continue
+            for media_type in ("tv", "movie"):
+                async for doc in storage[media_type].find(query, projection):
+                    try:
+                        tmdb_id = int(doc.get("tmdb_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    titles.append({
+                        "media_type": media_type,
+                        "tmdb_id": tmdb_id,
+                        "db_index": index,
+                        "title": doc.get("title") or "Untitled",
+                        "year": doc.get("release_year"),
+                        "release_year": doc.get("release_year"),
+                        "anilist_id": doc.get("anilist_id") or None,
+                        "mal_id": doc.get("mal_id") or None,
+                    })
+        titles.sort(key=lambda t: (t["media_type"], t["tmdb_id"], t["db_index"]))
+        return titles
+
+    async def list_franchises(self) -> List[dict]:
+        franchises = [doc async for doc in self.dbs["tracking"]["franchises"].find({})]
+        franchises.sort(key=lambda f: (str(f.get("name") or "").lower(), str(f.get("_id"))))
+        return franchises
+
+    async def get_franchise(self, franchise_id: str) -> Optional[dict]:
+        return await self.dbs["tracking"]["franchises"].find_one({"_id": str(franchise_id)})
+
+    async def save_franchise(self, franchise: dict) -> None:
+        await self.dbs["tracking"]["franchises"].replace_one({"_id": franchise["_id"]}, franchise, upsert=True)
+
+    async def delete_franchise(self, franchise_id: str) -> bool:
+        result = await self.dbs["tracking"]["franchises"].delete_one({"_id": str(franchise_id)})
+        return result.deleted_count > 0
+
+    # AniList relations read during detection, so nothing asks AniList at playback time
+    async def get_anilist_relations(self, max_age: Optional[timedelta] = None) -> Dict[int, List[dict]]:
+        query: Dict[str, Any] = {}
+        if max_age is not None:
+            query["fetched_at"] = {"$gte": datetime.utcnow() - max_age}
+        found: Dict[int, List[dict]] = {}
+        async for doc in self.dbs["tracking"]["anilist_relations"].find(query):
+            try:
+                found[int(doc["_id"])] = list(doc.get("relations") or [])
+            except (TypeError, ValueError):
+                continue
+        return found
+
+    async def save_anilist_relations(self, relations: Dict[int, List[dict]]) -> None:
+        now = datetime.utcnow()
+        for anilist_id, rows in relations.items():
+            await self.dbs["tracking"]["anilist_relations"].replace_one(
+                {"_id": int(anilist_id)},
+                {"_id": int(anilist_id), "relations": list(rows or []), "fetched_at": now},
+                upsert=True,
+            )
 
     # Consolidate scattered multi-part streams in MongoDB without wiping manual library data
     async def consolidate_multiparts(self) -> dict:

@@ -170,3 +170,44 @@ def test_telegram_downloads_stay_in_memory():
                     calls.append((source.name, line.strip()))
     assert calls
     assert [c for c in calls if "in_memory=True" not in c[1]] == []
+
+
+# Franchises
+
+@pytest.mark.parametrize("path", [
+    "/api/media/playlist/franchise.m3u8",
+    "/api/media/playlist/franchise.m3u",
+    "/media/playlist/franchise.m3u",
+])
+def test_franchise_playlist_routes_ask_who_is_calling(path):
+    for route in routes_for(path):
+        assert "playlist_viewer" in dependency_names(route)
+
+
+async def test_the_franchise_playlist_is_refused_without_session_or_token():
+    with pytest.raises(HTTPException) as error:
+        await main.playlist_viewer(FakeRequest({}), None)
+    assert error.value.status_code == 401
+
+
+async def test_the_franchise_playlist_knows_an_admin_from_a_token(monkeypatch):
+    async def fake_verify(token):
+        if token != "good":
+            raise HTTPException(status_code=401, detail="Invalid or expired API token")
+        return {"token": token}
+
+    monkeypatch.setattr(main, "verify_token", fake_verify)
+
+    assert await main.playlist_viewer(FakeRequest({"authenticated": True, "sid": "abc"}), None) is None
+    assert await main.playlist_viewer(FakeRequest({}), "good") == {"token": "good"}
+    with pytest.raises(HTTPException) as error:
+        # A signed-in admin who passes a token is still held to that token
+        await main.playlist_viewer(FakeRequest({"authenticated": True, "sid": "abc"}), "guess")
+    assert error.value.status_code == 401
+
+
+def test_every_franchise_admin_route_needs_a_login():
+    routes = [r for r in all_routes() if r.path == "/franchises" or r.path.startswith("/api/franchises")]
+    assert len(routes) >= 13
+    for route in routes:
+        assert require_auth.__name__ in dependency_names(route), (route.path, route.methods)

@@ -46,6 +46,4 @@ Thumbs.db
 .vscode/
 
 # Not needed in the runtime image
-tests/
 docs/
-.github/

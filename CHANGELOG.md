@@ -99,6 +99,13 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 - A failed AniList relations request is no longer remembered until the next
   restart; the next run asks again.
 
+### Removed
+
+- The repository holds only what is needed to install and run the server.
+  The test suite, the GitHub Actions and Dependabot configuration, the issue
+  and pull request templates, `CONTRIBUTING.md`, `docs/architecture.md`,
+  `requirements-dev.txt` and `bump-version.py` are no longer part of it.
+
 ### Fixed
 
 - Found by comparing the add-on's answers with what the Nuvio app reads

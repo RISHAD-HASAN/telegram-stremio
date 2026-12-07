@@ -8,7 +8,7 @@
 #   so that an install cannot fall back to an older one.
 # - pyrofork 2.3.61: CVE-2025-67720 concerns download_media() writing a file
 #   under a name taken from the message. Every call in this project downloads
-#   into memory (in_memory=True), which tests/test_access_control.py checks.
+#   into memory (in_memory=True).
 # - requests >= 2.32.3: fixes CVE-2024-35195 (proxy Authorization leak)
 # - rapidfuzz >= 3.14.5: hardened fuzzy matching
 # - python-dotenv >= 1.2.0: safer .env parsing

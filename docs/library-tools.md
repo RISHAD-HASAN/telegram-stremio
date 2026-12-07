@@ -125,17 +125,3 @@ affected documents to a backup file.
 | `--resume` (`indexer.py`) | Skip records already resolved in an earlier report |
 
 `python tools/<name>.py --help` prints the full list for each tool.
-
-## Standalone checks
-
-`tests/manual/` holds three scripts that are not part of the pytest suite:
-
-```bash
-python tests/manual/check_indexer.py       # parser checks for the offline indexer
-python tests/manual/check_watch_order.py   # watch-order grouping
-python tests/manual/check_filler.py        # filler flags; calls the public Jikan API
-```
-
-If a `filenames_report.txt` is present in the repository root (or its path is
-in `FILENAMES_REPORT`), the scripts also parse every file name in it and
-report names that fail.

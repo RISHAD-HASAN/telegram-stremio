@@ -43,8 +43,7 @@ are best reported there as well.
 The sign-in form, `/status` (state and version), the web app manifest and
 icon, the hand-off page `/open/...`, the public request form with its two
 search lookups, and the install page of an access token. Everything else asks
-for an admin session or a valid token; `tests/test_access_control.py` fails
-when a new address answers an anonymous caller. The generated API pages
+for an admin session or a valid token. The generated API pages
 (`/docs`, `/redoc`, `/openapi.json`) are switched off.
 
 The Docker image runs the server as root inside the container. Do not mount

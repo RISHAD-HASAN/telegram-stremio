@@ -37,8 +37,7 @@ protocol, so the collection behaves like any other streaming catalog.
    with seeking.
 
 The server is a single Python process: a FastAPI web application, a Telegram
-bot (PyroFork) and a few background tasks. [docs/architecture.md](docs/architecture.md)
-describes the parts.
+bot (PyroFork) and a few background tasks.
 
 ## Features
 
@@ -214,17 +213,7 @@ bot command and the players.
 - [Usage](docs/usage.md)
 - [Library tools](docs/library-tools.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Architecture and maintenance](docs/architecture.md)
-- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md)
-
-## Tests
-
-```bash
-pip install -r requirements-dev.txt
-python -m pytest
-```
-
-The tests need neither MongoDB nor Telegram.
+- [Security](SECURITY.md), [Changelog](CHANGELOG.md)
 
 ## Credits and licence
 

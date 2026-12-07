@@ -10,7 +10,8 @@ asks for a private contact and leave the details out.
 Include the version, what an attacker can do, and the steps to reproduce.
 
 Only the latest release is maintained. Problems that also exist in the
-upstream project, [weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio),
+project this code started from,
+[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio),
 are best reported there as well.
 
 ## Running the server safely

@@ -161,7 +161,7 @@ def _sanitize_dual_episodes(name: str) -> str:
 # elierpg port (safety-hardened)
 # SxE notation ("1x1", "5X14") -> "S01E01" before PTN, so PTN extracts both
 # title and episode instead of treating the bare number as a year/extra.
-# Hardened vs upstream-fork version: requires a non-alphanumeric char on both
+# Hardened over the original version: requires a non-alphanumeric char on both
 # sides, so "1920x1080" (resolution) is never mangled into "S19E20".
 _SXE_RE = re.compile(r"(?<![A-Za-z0-9])(\d{1,2})[xX](\d{1,3})(?![A-Za-z0-9])")
 

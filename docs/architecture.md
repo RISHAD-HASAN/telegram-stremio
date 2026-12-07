@@ -248,13 +248,13 @@ tag `v<version>`. Running installations compare their version with
 repository when they have none, so the update notice appears once the bumped
 version is on that branch.
 
-**Take changes from upstream.** Add
+**Take changes from the original project.** Add
 `https://github.com/weebzone/Telegram-Stremio` as a remote and compare release
-by release. The histories are unrelated, so apply upstream changes as
-patches, file by file, and never resolve a conflict by taking a whole upstream
-file: this fork's indexing rules live in the same files. Comment lines differ
-in style (`#-----` upstream, `#` here), which makes plain three-way merges
-noisy. Run the full test suite afterwards.
+by release. The histories are unrelated, so apply those changes as patches,
+file by file, and never resolve a conflict by taking a whole upstream file:
+the indexing rules of this repository live in the same files. Comment lines
+differ in style (`#-----` upstream, `#` here), which makes plain three-way
+merges noisy. Run the full test suite afterwards.
 
 **Add a bot command.** Add the handler in `Backend/pyrofork/plugins/`, add the
 menu entry in `setup_bot_commands` (`helper/pyro.py`), document it in

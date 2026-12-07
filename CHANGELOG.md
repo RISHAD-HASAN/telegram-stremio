@@ -1,9 +1,10 @@
 # Changelog
 
-Notable changes to this fork. Version numbers follow the upstream project,
+Notable changes in this repository. Version numbers follow the project this
+code started from,
 [weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio); a
-release here contains the upstream release of the same number plus the changes
-listed.
+release here contains the release of that project with the same number plus
+the changes listed, so the two can be compared.
 
 ## Unreleased
 

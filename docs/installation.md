@@ -108,8 +108,8 @@ values (`API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `DATABASE`) as
 environment variables in the platform's dashboard, and use MongoDB Atlas for
 the database. Platforms usually provide `PORT` themselves.
 
-These two files are carried over from the upstream project. They have not been
-exercised against the platforms as part of this fork's testing.
+These two files come from the original project. They have not been exercised
+against the platforms as part of this repository's testing.
 
 ## Optional packages
 

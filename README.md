@@ -6,11 +6,15 @@ server plays them in Stremio, Nuvio, mpv or any player that opens an M3U
 playlist or a WebDAV share. Files are streamed straight from Telegram; nothing
 is downloaded to the server's disk.
 
-This repository is a fork of
-[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio),
-kept in step with upstream release 5.3.5. It adds stricter file name matching
-for anime and batch releases, a missing-episode finder, mpv season playback
-and a set of offline library tools. See [Credits](#credits-and-licence).
+The project started from
+[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio) and
+has been developed on its own since: it has its own history, an unrelated set
+of changes and its own releases. Upstream releases are applied as patches and
+version numbers follow them, so 5.3.5 here is the upstream 5.3.5 release plus
+the changes listed in [CHANGELOG.md](CHANGELOG.md) — stricter file name
+matching for anime and batch releases, a missing-episode finder, mpv season
+playback and a set of offline library tools. See
+[Credits](#credits-and-licence).
 
 ## Why it exists
 
@@ -224,11 +228,11 @@ The tests need neither MongoDB nor Telegram.
 
 ## Credits and licence
 
-Telegram Stremio is based on
+Telegram Stremio started from
 [weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio) and
-its contributors. Some optional features rely on services run by the upstream
-project; [docs/configuration.md](docs/configuration.md#external-services) lists
-them.
+its contributors, whose design and code the first version came from. Some
+optional features rely on services run by that project;
+[docs/configuration.md](docs/configuration.md#external-services) lists them.
 
 Licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
 

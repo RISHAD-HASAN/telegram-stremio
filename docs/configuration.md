@@ -176,8 +176,8 @@ credentials, bot tokens or database URI.
 | bit.ly, i.postimg.cc | Short notice videos shown when a token has hit its limit or expired, and the addon logo; both are links set by the upstream project | In the player |
 | Tailwind CDN, cdnjs (Font Awesome), Google Fonts | Styles, icons and fonts of the web panel | Web panel, in the browser |
 
-Some of this depends on resources operated by the upstream project, not by
-you and not by this fork:
+Some of this depends on resources operated by the original project, not by
+you and not by this repository:
 
 - **Cloudflare Streaming.** The button on that card links to the upstream
   project's page for obtaining a streaming Worker. Using it routes video

@@ -215,7 +215,7 @@ class QualityChecker:
     MULTI_AUDIO_BONUS_MANY = 12  # three or more languages, or a "Multi" tag
 
     # Optional: languages this instance cares about keeping. Empty by default so
-    # behaviour is unchanged; set e.g. ('hindi', 'bengali') in a fork to make the
+    # behaviour is unchanged; set e.g. ('hindi', 'bengali') here to make the
     # checker protect files that carry those tracks.
     PREFERRED_LANGUAGES: tuple = ()
     PREFERRED_LANGUAGE_BONUS = 6

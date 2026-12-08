@@ -138,7 +138,6 @@
     opacity: 1;
   }
 
-  .token-picker { max-height: 12rem; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .4rem; display: flex; flex-direction: column; gap: .25rem; background: var(--bg); }
   .token-row {
     display: flex;
     align-items: center;
@@ -237,18 +236,12 @@
           </div>
 
           <div>
-            <label class="field-label">Who can see it</label>
+            <label class="field-label">Shown in the add-on?</label>
             <select id="catalog-visibility" class="field-select" onchange="onVisibilityModeChange('catalog')">
-              <option value="public">Everyone</option>
-              <option value="tokens">Specific users</option>
-              <option value="owner">Owner only (hidden)</option>
+              <option value="public">Visible in the add-on</option>
+              <option value="owner">Hidden from the add-on</option>
             </select>
-            <p class="muted text-xs mt-2" id="catalog-visibility-hint">Shown to everyone who installed the addon.</p>
-          </div>
-
-          <div id="catalog-token-picker-wrap" class="hidden">
-            <label class="field-label">Allowed users</label>
-            <div id="catalog-token-picker" class="token-picker"></div>
+            <p class="muted text-xs mt-2" id="catalog-visibility-hint">Listed in the add-on.</p>
           </div>
 
           <button class="btn-ui btn-primary w-full" type="submit"><i class="fa-solid fa-plus"></i> Create catalog</button>
@@ -298,18 +291,12 @@
             <div class="flex-1">
               <label class="field-label">Catalog visibility</label>
               <select id="ws-visibility" class="field-select" onchange="onVisibilityModeChange('ws')">
-                <option value="public">Everyone</option>
-                <option value="tokens">Specific users</option>
-                <option value="owner">Owner only (hidden)</option>
+                <option value="public">Visible in the add-on</option>
+                <option value="owner">Hidden from the add-on</option>
               </select>
             </div>
             <button onclick="applyCatalogVisibility()" class="btn-ui btn-primary md:w-auto">Apply to all titles</button>
           </div>
-          <div id="ws-token-picker-wrap" class="hidden mt-3">
-            <label class="field-label">Allowed users</label>
-            <div id="ws-token-picker" class="token-picker"></div>
-          </div>
-
           <div id="ws-exclusive-wrap" class="hidden mt-3 space-y-2">
             <label class="toggle-row">
               <span class="min-w-0">
@@ -378,27 +365,22 @@
 let catalogs = [];
 let selectedCatalogId = null;
 let catalogListExpanded = false;
-let subscriptionOn = false;
-let availableTokens = [];
 
 const VIS_META = {
   public: { icon: '<i class="fa-solid fa-globe"></i>', chip: 'vis-public' },
-  tokens: { icon: '<i class="fa-solid fa-bullseye"></i>', chip: 'vis-tokens' },
   owner:  { icon: '<i class="fa-solid fa-lock"></i>', chip: 'vis-owner' },
 };
 
-function publicLabel() { return subscriptionOn ? 'Active subscribers' : 'Everyone'; }
+function publicLabel() { return 'Visible in the add-on'; }
 
 function visibilityLabel(mode) {
-  if (mode === 'tokens') return 'Specific users';
-  if (mode === 'owner') return 'Owner only';
+  if (mode === 'owner') return 'Hidden';
   return publicLabel();
 }
 
 function visibilityHint(mode) {
-  if (mode === 'tokens') return 'Shown only to the users you select below.';
-  if (mode === 'owner') return 'Hidden from all users. Visible only to you and in this panel.';
-  return subscriptionOn ? 'Shown to all active subscribers.' : 'Shown to everyone who installed the addon.';
+  if (mode === 'owner') return 'Kept out of the add-on. Still listed here, in the playlists and over WebDAV.';
+  return 'Listed in the add-on.';
 }
 
 function applyPublicLabels() {
@@ -406,55 +388,9 @@ function applyPublicLabels() {
     .forEach(o => o.textContent = publicLabel());
 }
 
-async function loadSettings() {
-  try {
-    const res = await fetch('/api/admin/settings');
-    const data = await res.json().catch(() => ({}));
-    subscriptionOn = !!(data.settings && data.settings.subscription);
-  } catch (e) {}
-  applyPublicLabels();
-  onVisibilityModeChange('catalog');
-}
-
-async function loadTokens() {
-  try {
-    const res = await fetch('/api/admin/access/tokens');
-    const data = await res.json().catch(() => ({}));
-    availableTokens = (data.tokens || []).filter(t => t.token);
-  } catch (e) { availableTokens = []; }
-}
-
-function renderTokenPicker(containerId, selected) {
-  const box = document.getElementById(containerId);
-  if (!box) return;
-  const sel = new Set(selected || []);
-  if (!availableTokens.length) {
-    box.innerHTML = '<p class="muted text-xs p-2">No users/tokens found. Create access tokens on the Access page first.</p>';
-    return;
-  }
-  box.innerHTML = availableTokens.map(t => `
-    <label class="token-row">
-      <input type="checkbox" value="${escapeHtml(t.token)}" ${sel.has(t.token) ? 'checked' : ''}>
-      <span class="min-w-0">
-        <span class="font-semibold text-sm block truncate">${escapeHtml(t.user_name || 'User')}</span>
-        <span class="muted text-xs block truncate">${escapeHtml((t.token || '').slice(0, 12))}…${t.user_id ? ' · ' + escapeHtml(t.user_id) : ''}</span>
-      </span>
-    </label>`).join('');
-}
-
-function getPickedTokens(containerId) {
-  return Array.from(document.querySelectorAll(`#${containerId} input:checked`)).map(i => i.value);
-}
-
 function onVisibilityModeChange(scope) {
   const isWs = scope === 'ws';
   const mode = document.getElementById(isWs ? 'ws-visibility' : 'catalog-visibility').value;
-  const wrap = document.getElementById(isWs ? 'ws-token-picker-wrap' : 'catalog-token-picker-wrap');
-  if (wrap) wrap.classList.toggle('hidden', mode !== 'tokens');
-  if (mode === 'tokens') {
-    const preset = isWs ? (getSelectedCatalog()?.allowed_tokens || []) : [];
-    renderTokenPicker(isWs ? 'ws-token-picker' : 'catalog-token-picker', preset);
-  }
   if (!isWs) {
     const hint = document.getElementById('catalog-visibility-hint');
     if (hint) hint.textContent = visibilityHint(mode);
@@ -641,12 +577,9 @@ async function createCatalog(event) {
   event.preventDefault();
   const name = document.getElementById('catalog-name').value.trim();
   const visibility = document.getElementById('catalog-visibility').value;
-  const allowed_tokens = visibility === 'tokens' ? getPickedTokens('catalog-token-picker') : [];
   if (!name) return showToast('Catalog name is required', 'error', 'Error');
-  if (visibility === 'tokens' && !allowed_tokens.length)
-    return showToast('Select at least one user for a restricted catalog.', 'error', 'Error');
   const res = await fetch('/api/custom-catalogs', {
-    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, visibility, allowed_tokens})
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, visibility})
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Failed to create catalog', 'error', 'Error');
@@ -661,14 +594,11 @@ async function applyCatalogVisibility() {
   const catalog = getSelectedCatalog();
   if (!catalog) return;
   const visibility = document.getElementById('ws-visibility').value;
-  const allowed_tokens = visibility === 'tokens' ? getPickedTokens('ws-token-picker') : [];
-  if (visibility === 'tokens' && !allowed_tokens.length)
-    return showToast('Select at least one user.', 'error', 'Error');
   const canExclusive = !catalog.auto && visibility !== 'public';
   const exclusive = canExclusive && !!document.getElementById('ws-exclusive')?.checked;
   const searchable = exclusive && !!document.getElementById('ws-searchable')?.checked;
   const res = await fetch(`/api/custom-catalogs/${catalog._id}`, {
-    method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: catalog.name, visibility, allowed_tokens, exclusive, searchable})
+    method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: catalog.name, visibility, exclusive, searchable})
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return showToast(data.detail || 'Failed to update visibility', 'error', 'Error');
@@ -968,7 +898,7 @@ function toggleCatalogExpand() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   if (innerWidth >= 1024) document.querySelectorAll('.fold').forEach(d => d.open = true);
-  await Promise.all([loadSettings(), loadTokens()]);
+  applyPublicLabels();
   loadCatalogs();
   loadAutoSyncStatus();
   loadAutoCatalogSettings();

@@ -43,8 +43,7 @@ bot (PyroFork) and a few background tasks.
 
 - Stremio addon with catalogs, search, metadata, streams and subtitles, plus
   collection files for Nuvio.
-- Web panel for the library, catalogs, access tokens, requests, settings and
-  maintenance tools.
+- Web panel for the library, catalogs, settings and maintenance tools.
 - Indexing of movies, series and anime, including absolute episode numbers,
   season packs, specials and OVAs, versioned releases (`v2`) and split files.
 - Quality-aware duplicate handling: optionally replace a file only when the
@@ -55,10 +54,8 @@ bot (PyroFork) and a few background tasks.
   for Jellyfin, Emby and Kodi.
 - `season2mpv.py`, which plays a whole season or a movie in mpv from the
   command line.
-- Optional subscription system with plans, approvals and per-token limits.
 - Optional extras: more bot tokens for parallel streaming, a Telegram user
-  session, users' own bots, an HTTP or MediaFlow proxy, Cloudflare Worker
-  streaming.
+  session, an HTTP or MediaFlow proxy, Cloudflare Worker streaming.
 - Bot commands for scanning a message range, cleaning dead links and finding
   missing episodes.
 
@@ -158,6 +155,27 @@ values: they are copied into the database once, and the Settings page is
 authoritative afterwards. [docs/configuration.md](docs/configuration.md) lists
 all of them.
 
+### A server for one person
+
+This is a private server: one owner, one Telegram channel, one add-on link.
+There are no access tokens, plans, subscriptions or content requests, and no
+per-user settings. What used to be shared installations is gone from the code
+and the panel.
+
+- The add-on link is `https://your-host/stremio/me/manifest.json`. The bot
+  sends it to you on `/start`, and the Tools page shows it ready to copy into
+  Nuvio or Stremio.
+- `/stremio/me/...`, `/dl/me/...`, `/sub/me/...` and `/webdav/me/...` all serve
+  you, with no expiry and no data limits. Older links that carry a token keep
+  working: any token segment is treated as you.
+- **Nuvio keeps working**: the collections
+  (`/stremio/me/nuvio-collection.json` and the section variants) are served
+  with no token in them.
+- The panel is still behind its login, and the bot answers only you.
+
+**Anyone who can reach the port can watch**, so keep the server on your own
+network, or put it behind a VPN or a reverse proxy that asks for a login.
+
 ## Usage examples
 
 Name files so the title and episode can be read from them:
@@ -213,7 +231,31 @@ bot command and the players.
 - [Usage](docs/usage.md)
 - [Library tools](docs/library-tools.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+- [Architecture](docs/architecture.md)
+- [Maintenance and releases](docs/maintenance.md)
+- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest                 # ~30 s; no MongoDB, no Telegram, no internet
+ruff check .                     # the lint step of CI
+```
+
+The suite covers file name parsing and matching, episode resolution, the
+Stremio and WebDAV routes, the access checks and the library tools. Coverage is
+around a third of the code; `python -m pytest --cov=Backend` prints which
+modules are untested. Every push and pull request runs the suite on Python
+3.11, 3.12 and 3.13 together with an advisory scan of the pinned
+dependencies.
+
+## Contributing
+
+Bug reports, file name samples from real batches and pull requests are
+welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists a few places to start and the
+rules that keep indexing behaviour predictable; [docs/maintenance.md](docs/maintenance.md)
+lists the recurring jobs for a maintainer.
 
 ## Credits and licence
 

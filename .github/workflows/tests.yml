@@ -1,0 +1,70 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Mondays 05:00 UTC: new advisories show up even when nothing was pushed.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+# The workflow only reads the repository. It has no secrets and needs none.
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      # Actions are pinned to a commit; the comment names the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The coverage gate diffs against the base of the pull request, which
+          # needs the history, not only the merge commit.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Compile
+        run: python -m compileall -q Backend tools tests update.py season2mpv.py bump-version.py
+      # F (unused imports, undefined names) and E9 (syntax) only, see pyproject.toml.
+      - name: Lint
+        run: ruff check .
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Coverage
+        if: matrix.python-version == '3.13'
+        run: python -m pytest -q --cov=Backend --cov-report=term-missing:skip-covered
+
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # pip-audit is pinned in requirements-dev.txt together with the other
+      # tools, so its version is bumped in one place.
+      - name: Install pip-audit
+        run: pip install -r requirements-dev.txt
+      - name: Check pinned dependencies for published advisories
+        # CVE-2025-67720 (pyrofork download_media to disk) is accepted: every
+        # download in this project is in memory. See SECURITY.md.
+        run: pip-audit -r requirements.txt --progress-spinner off --ignore-vuln CVE-2025-67720

@@ -8,8 +8,9 @@ import httpx
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
 
-# Signed Cloudflare links stay valid this long. The Worker can't read the token DB, so a
-# revoked or expired token keeps streaming on Cloudflare until its links run out.
+# Signed Cloudflare links stay valid this long. The Worker cannot ask this server
+# whether a link is still wanted, so a link that leaks keeps streaming until it
+# runs out.
 LINK_TTL = 48 * 3600
 
 # Max clock skew accepted on requests signed by the Worker

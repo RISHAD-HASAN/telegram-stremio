@@ -118,25 +118,10 @@ _load_env_file()
 # ---------------------------------------------------------------------------
 
 try:
-    from Backend.helper.metadata.common import (
-        ensure_media_ids,
-        split_default_id,
-        title_similarity,
-        STRONG_MATCH,
-        TMDB_THRESHOLD,
-        TVDB_THRESHOLD,
-        KITSU_THRESHOLD,
-        CINEMETA_THRESHOLD,
-        parse_year_range,
-        extract_default_id,
-        normalize_title,
-        collect_title_aliases,
-        score_candidate_aliases,
-        build_query_variants,
-    )
-    from Backend.helper.metadata.providers import tmdb as _tmdb_mod, tvdb as _tvdb_mod
-    from Backend.helper.metadata.providers import cinemeta as _cinemeta_mod
-    from Backend.helper.metadata.providers import kitsu as _kitsu_mod
+    # Only the names this tool calls are imported: the rest of the app's stack
+    # is reached through the provider modules below.
+    from Backend.helper.metadata.common import ensure_media_ids, title_similarity
+
     from Backend.helper.metadata.providers import jikan as _jikan_mod
 
     _HAS_APP_STACK = True

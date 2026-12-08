@@ -465,7 +465,7 @@ class ScanManager:
                 s["counters"]["total_found"] += len(to_process)
                 sem = asyncio.Semaphore(SCAN_PROCESS_CONCURRENCY)
 
-                async def _worker(msg):
+                async def _worker(msg, sem=sem, s=s):
                     async with sem:
                         if self._cancel:
                             return

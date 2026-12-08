@@ -23,3 +23,10 @@ COPY . .
 RUN uv sync --locked
 RUN chmod +x start.sh
 CMD ["bash", "start.sh"]
+
+# A wedged server (event loop stuck, Telegram clients gone) still looks "up" to
+# Docker. /status answers without a login and without touching the database, so
+# it is the honest signal that the process is alive; compose and Render then
+# restart the container instead of serving errors for hours.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=120s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT:-8000}/status" || exit 1

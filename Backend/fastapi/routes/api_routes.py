@@ -6,7 +6,6 @@ import re
 import secrets
 import shutil
 import sys
-from datetime import datetime
 from time import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote
@@ -20,7 +19,6 @@ from pyrogram.types import ChatPrivileges
 import Backend
 from Backend import StartTime, __version__, db
 from Backend.fastapi.routes.stream_routes import _streamer_by_client
-from Backend.fastapi.routes.stremio_routes import invalidate_membership_cache
 from Backend.helper.analytics import get_activity_overview
 from Backend.helper.auto_catalog import (
     get_auto_catalog_settings,
@@ -32,17 +30,8 @@ from Backend.helper.auto_catalog import (
 from Backend.helper.backup import export_config, import_config
 from Backend.helper.custom_dl import ByteStreamer, _speed_test_single_client, run_speed_test
 from Backend.helper.encrypt import decode_string, encode_string
-from Backend.helper import own_bots
 from Backend.helper.health import run_health_checks
 from Backend.helper.manual_add import extract_tg_channel_and_msg, resolve_telegram_message, stamp_caption_by_ref
-from Backend.helper.requests_manager import (
-    delete_request,
-    list_requests,
-    popular_pending,
-    search_titles,
-    set_status,
-    submit_request,
-)
 from Backend.helper.metadata import (
     adopt_other_kind_metadata,
     extract_default_id,
@@ -66,6 +55,7 @@ from Backend.helper.session_auth import (
     submit_password,
 )
 from Backend.helper.settings_manager import SettingsManager, clean_catalog_name
+from Backend.helper.personal import addon_token
 from Backend.helper.split_files import strip_part_suffix
 from Backend.helper.subtitles import (
     list_languages,
@@ -114,7 +104,6 @@ async def get_system_stats_api():
     try:
         db_stats = await db.get_database_stats()
         total_movies, total_tv_shows = db.content_totals(db_stats)
-        api_tokens = await db.get_all_api_tokens()
         
         return {
             "server_status": "running",
@@ -127,7 +116,6 @@ async def get_system_stats_api():
             "databases": db_stats,
             "total_databases": len(db_stats),
             "current_db_index": db.current_db_index,
-            "api_tokens": api_tokens
         }
     except Exception as e:
         print(f"System Stats API Error: {e}")
@@ -320,111 +308,6 @@ async def delete_tv_season_api(tmdb_id: str | int, db_index: int, season: int):
             return {"message": "Season deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Season not found")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Token management
-# Parse a GB-limit value into a positive float, or None
-def _parse_limit(val):
-    try:
-        v = float(val)
-        return v if v > 0 else None
-    except (ValueError, TypeError, AttributeError):
-        return None
-
-
-async def create_token_api(payload: dict):
-    try:
-        token_name = payload.get("name")
-        if not token_name:
-            raise HTTPException(status_code=400, detail="Token name is required")
-
-        new_token = await db.add_api_token(
-            token_name,
-            _parse_limit(payload.get("daily_limit_gb")),
-            _parse_limit(payload.get("monthly_limit_gb")),
-            subscription_exempt=bool(payload.get("subscription_exempt")),
-        )
-        return new_token
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Toggle a token's lifetime (subscription-exempt) flag
-async def set_token_lifetime_api(token: str, payload: dict) -> dict:
-    exempt = bool(payload.get("subscription_exempt"))
-    if not await db.set_token_lifetime(token, exempt):
-        raise HTTPException(status_code=404, detail="Token not found.")
-    return {"status": "success", "subscription_exempt": exempt}
-
-
-# Set/extend/reduce a token's own expiry (subscription-off mode).
-# Optionally attach a Telegram user id at the same time.
-async def set_token_expiry_api(token: str, payload: dict) -> dict:
-    user_id = payload.get("user_id")
-    if user_id not in (None, "", 0, "0"):
-        try:
-            uid = int(user_id)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="Invalid Telegram user id.")
-        # Enforces one-user-one-token + pulls the real Telegram name
-        await link_token_user_api(token, uid)
-
-    action = str(payload.get("action") or "set")
-    days = int(payload.get("days") or 0)
-    result = await db.update_token_expiry(token, action, days)
-    if not result:
-        raise HTTPException(status_code=404, detail="Token not found.")
-    return {"status": "success", "expires_at": result.get("expires_at").isoformat() if result.get("expires_at") else None}
-
-
-# How many tokens would stop working if subscription mode is enabled
-async def subscription_preflight_api() -> dict:
-    return {"status": "success", "uncovered": await db.count_uncovered_tokens()}
-
-
-# Relabel "User <id>" placeholder subscribers with their real Telegram name
-async def backfill_subscriber_names_api() -> dict:
-    users = await db.get_all_subscribers()
-    updated = 0
-    for u in users:
-        uid = u.get("_id")
-        if uid is None or (u.get("first_name") or "") != f"User {uid}":
-            continue
-        name = await _fetch_tg_name(uid)
-        if name and name != f"User {uid}":
-            await db.update_subscriber_name(uid, name)
-            updated += 1
-    return {"status": "success", "updated": updated, "message": f"{updated} name(s) updated."}
-
-
-# Mark all tokens that aren't linked to a user as lifetime
-async def grant_lifetime_api() -> dict:
-    count = await db.grant_lifetime_to_unlinked()
-    return {"status": "success", "updated": count, "message": f"{count} token(s) marked as lifetime."}
-
-async def update_token_cf_api(token: str, payload: dict):
-    try:
-        await own_bots.set_worker(token, payload.get("cf_url"), payload.get("cf_secret"))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"message": "Cloudflare proxy saved"}
-
-async def update_token_limits_api(token: str, payload: dict):
-    try:
-        daily_limit = payload.get("daily_limit_gb")
-        monthly_limit = payload.get("monthly_limit_gb")
-
-        await db.update_api_token_limits(
-            token,
-            _parse_limit(daily_limit),
-            _parse_limit(monthly_limit)
-        )
-        return {"message": "Limits updated successfully"}
-
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -628,358 +511,6 @@ async def clear_stream_analytics_api() -> dict:
         }
     except Exception as e:
         return {"status": "error", "message": str(e)}
-
-
-# Public: search titles to request (by name, IMDb id or TMDB id)
-async def request_search_api(q: str) -> dict:
-    try:
-        return {"status": "success", "data": await search_titles(q)}
-    except Exception as e:
-        LOGGER.error(f"Request search error: {e}")
-        return {"status": "error", "message": str(e), "data": []}
-
-
-# Public: submit a request for a title
-async def request_submit_api(payload: dict, client_ip: str) -> dict:
-    result = await submit_request(
-        media_type=payload.get("media_type"),
-        tmdb_id=payload.get("tmdb_id"),
-        imdb_id=payload.get("imdb_id"),
-        title=payload.get("title"),
-        year=payload.get("year"),
-        poster=payload.get("poster"),
-        client_ip=client_ip,
-    )
-    return {"status": "success" if result.get("ok") else "error", **result}
-
-
-# Public: most-requested pending titles
-async def request_popular_api() -> dict:
-    try:
-        return {"status": "success", "data": await popular_pending()}
-    except Exception as e:
-        return {"status": "error", "message": str(e), "data": []}
-
-
-# Admin: list all content requests
-async def get_requests_api() -> dict:
-    try:
-        return {"status": "success", "data": await list_requests()}
-    except Exception as e:
-        LOGGER.error(f"Requests API error: {e}")
-        return {"status": "error", "message": str(e)}
-
-
-# Admin: uploaded / denied / banned / pending
-async def update_request_api(request_id: str, payload: dict) -> dict:
-    new_status = str(payload.get("status", "")).strip()
-    doc = await set_status(request_id, new_status)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Request not found or invalid status.")
-    return {"status": "success", "data": doc}
-
-
-async def delete_request_api(request_id: str) -> dict:
-    if not await delete_request(request_id):
-        raise HTTPException(status_code=404, detail="Request not found.")
-    return {"status": "success", "message": "Request deleted."}
-
-
-# Admin subscription management
-async def get_subscription_plans_api() -> dict:
-    try:
-        plans = await db.get_subscription_plans()
-        return {"status": "success", "data": plans}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
-
-async def add_subscription_plan_api(payload: dict) -> dict:
-    try:
-        days = int(payload.get("days", 0))
-        price = float(payload.get("price", 0.0))
-        currency = str(payload.get("currency") or "INR").upper().strip()
-        if days <= 0 or price < 0:
-            raise HTTPException(status_code=400, detail="Invalid plan parameters")
-            
-        plan_id = await db.add_subscription_plan(days, price, currency)
-        if plan_id:
-            return {"status": "success", "message": "Plan added successfully", "plan_id": plan_id}
-        else:
-            raise HTTPException(status_code=500, detail="Failed to add plan")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-async def update_subscription_plan_api(plan_id: str, payload: dict) -> dict:
-    try:
-        days = int(payload.get("days", 0))
-        price = float(payload.get("price", 0.0))
-        currency = str(payload.get("currency") or "INR").upper().strip()
-        if days <= 0 or price < 0:
-             raise HTTPException(status_code=400, detail="Invalid plan parameters")
-             
-        success = await db.update_subscription_plan(plan_id, days, price, currency)
-        if success:
-             return {"status": "success", "message": "Plan updated successfully"}
-        else:
-             raise HTTPException(status_code=404, detail="Plan not found or update failed")
-    except HTTPException:
-         raise
-    except Exception as e:
-         raise HTTPException(status_code=500, detail=str(e))
-
-async def delete_subscription_plan_api(plan_id: str) -> dict:
-    try:
-        success = await db.delete_subscription_plan(plan_id)
-        if success:
-            return {"status": "success", "message": "Plan deleted successfully"}
-        else:
-            raise HTTPException(status_code=404, detail="Plan not found")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-async def get_all_subscribers_api() -> dict:
-    try:
-        users = await db.get_all_subscribers()
-        for u in users:
-            u["is_admin"] = db._is_owner(u.get("_id"))
-        return {"status": "success", "data": users}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
-
-async def manage_subscriber_api(user_id: int, payload: dict) -> dict:
-    try:
-        action = payload.get("action")
-        days = int(payload.get("days", 0))
-
-        if action not in ["extend", "reduce", "delete", "remove"]:
-            raise HTTPException(status_code=400, detail="Invalid action")
-
-        success = await db.manage_subscriber(user_id, action, days)
-
-        # On revoke/remove, kick the user from the group immediately (ban+unban)
-        if success and action in ("delete", "remove") and SettingsManager.current().subscription:
-            group_id = SettingsManager.current().subscription_group_id
-            if group_id:
-                try:
-                    await StreamBot.ban_chat_member(group_id, user_id)
-                    await StreamBot.unban_chat_member(group_id, user_id)
-                except Exception as exc:
-                    LOGGER.warning(f"Revoke: could not remove user {user_id} from group: {exc}")
-
-        # Reflect the change immediately in the stremio membership cache
-        if success:
-            try:
-                invalidate_membership_cache(user_id)
-            except Exception:
-                pass
-
-        if success:
-            verb = {"extend": "extended", "reduce": "reduced", "delete": "revoked", "remove": "removed"}.get(action, "updated")
-            return {"status": "success", "message": f"User subscription {verb} successfully"}
-        else:
-            raise HTTPException(status_code=404, detail="User not found or update failed")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Access management
-async def get_all_tokens_api() -> dict:
-    try:
-        tokens = await db.get_all_api_tokens()
-        now = datetime.utcnow()
-        result = []
-
-        # Pre-load subscribers keyed by user_id for O(1) lookup
-        subscriber_map = {}
-        if SettingsManager.current().subscription:
-            try:
-                for u in await db.get_all_subscribers():
-                    uid = str(u.get("_id"))
-                    subscriber_map[uid] = u
-            except Exception:
-                pass
-
-        # Display name, preferring a real name/alias over the "User <id>" placeholder
-        def display_name(user, user_id, token_name=None):
-            placeholder = f"User {user_id}" if user_id is not None else None
-            options = [token_name]
-            if user:
-                options += [user.get("first_name"), user.get("username")]
-            for o in options:
-                if o and o != placeholder:
-                    return o
-            for o in options:
-                if o:
-                    return o
-            return placeholder or "Telegram User"
-
-        sub_on = SettingsManager.current().subscription
-
-        # Unified access entry from optional user + token records
-        def build_entry(user_id, user, token_doc):
-            token_doc = token_doc or {}
-            user_found = bool(user)
-            sub_status = user.get("subscription_status") if user else None
-            is_admin = bool(token_doc.get("is_admin")) or db._is_owner(user_id)
-            lifetime = bool(token_doc.get("subscription_exempt"))
-            token_str = token_doc.get("token")
-
-            token_expiry = token_doc.get("expires_at")
-            user_sub_expiry = user.get("subscription_expiry") if user else None
-
-            # Sub OFF: token's own expiry (display only). Sub ON: token expiry is an
-            # admin grant, otherwise fall back to the subscription's expiry.
-            if not sub_on:
-                expiry = token_expiry
-                is_expired = False
-            elif is_admin or lifetime:
-                expiry = None
-                is_expired = False
-            elif token_expiry is not None:
-                expiry = token_expiry
-                is_expired = token_expiry < now
-            elif user_found and sub_status == "active" and user_sub_expiry:
-                expiry = user_sub_expiry
-                is_expired = user_sub_expiry < now
-            else:
-                expiry = user_sub_expiry
-                is_expired = True
-
-            created = token_doc.get("created_at") or (user.get("created_at") if user else None)
-            limits = token_doc.get("limits") or {}
-            usage = token_doc.get("usage") or {}
-            has_active_sub = sub_on and user_found and sub_status == "active" and bool(user_sub_expiry) and user_sub_expiry > now
-            never_expires = not expiry and (is_admin or lifetime or not sub_on)
-
-            return {
-                "token": token_str,
-                "user_id": user_id,
-                "user_name": display_name(user, user_id, token_doc.get("name")),
-                "user_found": user_found,
-                "is_admin": is_admin,
-                "lifetime": lifetime,
-                "never_expires": never_expires,
-                "has_token": bool(token_str),
-                "has_active_sub": has_active_sub,
-                "created_at": created.isoformat() if created else None,
-                "expires_at": expiry.isoformat() if expiry else None,
-                "is_expired": is_expired,
-                "sub_status": sub_status,
-                "daily_limit_gb": limits.get("daily_limit_gb") or 0,
-                "monthly_limit_gb": limits.get("monthly_limit_gb") or 0,
-                "daily_bytes": (usage.get("daily") or {}).get("bytes", 0),
-                "monthly_bytes": (usage.get("monthly") or {}).get("bytes", 0),
-                "addon_url": (
-                    f"{SettingsManager.current().base_url}/stremio/{token_str}/manifest.json"
-                    if token_str else None
-                ),
-                "own_bots": own_bots.public(token_doc["own_bots"]) if token_doc.get("own_bots") else None,
-                "cf_url": (token_doc.get("cf") or {}).get("url", ""),
-                "cf_secret": (token_doc.get("cf") or {}).get("secret", ""),
-            }
-
-        seen_user_ids = set()
-
-        # 1. Process all existing tokens
-        for t in tokens:
-            token_user_id = t.get("user_id")
-
-            user = None
-            if token_user_id:
-                uid_str = str(token_user_id)
-                user = subscriber_map.get(uid_str)
-                if not user:
-                    try:
-                        user = await db.get_user(int(token_user_id))
-                    except Exception:
-                        pass
-                seen_user_ids.add(uid_str)
-
-            result.append(build_entry(token_user_id, user, t))
-
-        # 2. Add subscribers who have no token
-        for uid_str, u in subscriber_map.items():
-            if uid_str in seen_user_ids:
-                continue
-            result.append(build_entry(u.get("_id"), u, None))
-
-        # Sort: active-with-token first, active-no-token next, expired last
-        result.sort(key=lambda x: (x["is_expired"], not x["has_token"]))
-        return {"tokens": result, "subscription": sub_on}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-async def revoke_token_api(token: str) -> dict:
-    try:
-        success = await db.revoke_api_token(token)
-        if success:
-            return {"status": "success", "message": "Token revoked."}
-        raise HTTPException(status_code=404, detail="Token not found.")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Assign or extend a subscription for any user_id
-async def assign_plan_api(user_id: int, days: int) -> dict:
-    try:
-        # Use the real Telegram name so the Plans page shows it (not "User <id>")
-        name = await _fetch_tg_name(user_id)
-        # 0 / empty days means "never expires"
-        if days and days > 0:
-            result = await db.assign_subscription(user_id, days, name)
-        else:
-            result = await db.set_user_never_expires(user_id, name)
-        return {"status": "success", "data": result}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Look up a Telegram user's display name via the bot (best-effort)
-async def _fetch_tg_name(user_id: int):
-    try:
-        u = await StreamBot.get_users(user_id)
-        if not u:
-            return None
-        name = (u.first_name or "").strip()
-        if getattr(u, "last_name", None):
-            name = f"{name} {u.last_name}".strip()
-        return name or (u.username or None)
-    except Exception:
-        return None
-
-
-# Link an orphan token to a Telegram user_id (one user_id = one token)
-async def link_token_user_api(token: str, user_id: int) -> dict:
-    try:
-        existing = await db.get_api_token_by_user(user_id)
-        if existing and existing.get("token") == token:
-            return {"status": "success", "message": f"Already linked to user {user_id}."}
-        if existing:
-            raise HTTPException(
-                status_code=409,
-                detail=f"User {user_id} is already linked to token '{existing.get('name')}'. Unlink or delete that token first.",
-            )
-        # Overwrite the token name with the user's real Telegram name when available
-        name = await _fetch_tg_name(user_id)
-        success = await db.link_token_user(token, user_id, name)
-        if success:
-            return {"status": "success", "message": f"Token linked to {name or user_id}."}
-        raise HTTPException(status_code=404, detail="Token not found.")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 _KIND_WORDS = {"movie": "movie", "tv": "series"}
@@ -1390,10 +921,9 @@ async def manual_add_media_api(payload: dict) -> dict:
                     if catalog:
                         catalogs_added.append(catalog.get("name", cat_id))
                         cat_vis = catalog.get("visibility")
-                        if cat_vis in ("owner", "tokens"):
+                        if cat_vis == "owner":
                             await db.set_media_visibility(
-                                int(result_tmdb_id), int(result_db_index), media_type,
-                                cat_vis, catalog.get("allowed_tokens") or []
+                                int(result_tmdb_id), int(result_db_index), media_type, cat_vis
                             )
                         if catalog.get("exclusive"):
                             await db.mark_item_exclusive(
@@ -1464,17 +994,13 @@ async def list_manual_add_catalogs_api():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-_VISIBILITY_MODES = ("public", "tokens", "owner")
+_VISIBILITY_MODES = ("public", "owner")
 
 
-# Parse a (visibility, allowed_tokens) pair from a request payload
-def _clean_visibility(payload: dict):
+# Parse the visibility a request asks for; anything else means "leave it alone"
+def _clean_visibility(payload: dict) -> str | None:
     visibility = payload.get("visibility")
-    if visibility not in _VISIBILITY_MODES:
-        visibility = None
-    tokens = payload.get("allowed_tokens")
-    tokens = [str(t).strip() for t in tokens if str(t).strip()] if isinstance(tokens, list) else []
-    return visibility, tokens
+    return visibility if visibility in _VISIBILITY_MODES else None
 
 
 async def create_custom_catalog_api(payload: dict):
@@ -1482,8 +1008,8 @@ async def create_custom_catalog_api(payload: dict):
     if not name:
         raise HTTPException(status_code=400, detail="Catalog name is required.")
 
-    visibility, tokens = _clean_visibility(payload)
-    catalog_id = await db.create_custom_catalog(name=name, visibility=visibility or "public", allowed_tokens=tokens)
+    visibility = _clean_visibility(payload)
+    catalog_id = await db.create_custom_catalog(name=name, visibility=visibility or "public")
     if not catalog_id:
         raise HTTPException(status_code=500, detail="Failed to create catalog.")
 
@@ -1493,12 +1019,12 @@ async def create_custom_catalog_api(payload: dict):
 
 async def update_custom_catalog_api(catalog_id: str, payload: dict):
     name = payload.get("name")
-    visibility, tokens = _clean_visibility(payload)
+    visibility = _clean_visibility(payload)
     exclusive = payload.get("exclusive")
     exclusive = bool(exclusive) if exclusive is not None else None
     searchable = bool(payload.get("searchable"))
     result = await db.update_custom_catalog(
-        catalog_id, name=name, visibility=visibility, allowed_tokens=tokens,
+        catalog_id, name=name, visibility=visibility,
         exclusive=exclusive, searchable=searchable,
     )
     if not result:
@@ -1516,12 +1042,12 @@ async def set_media_visibility_api(payload: dict):
     if not tmdb_id or not db_index or media_type not in ("movie", "tv", "series"):
         raise HTTPException(status_code=400, detail="tmdb_id, db_index and media_type are required.")
 
-    visibility, tokens = _clean_visibility(payload)
+    visibility = _clean_visibility(payload)
     if not visibility:
         raise HTTPException(status_code=400, detail="A valid visibility is required.")
 
     count = await db.set_media_visibility(
-        int(tmdb_id), int(db_index), _normalize_media_type(media_type), visibility, tokens
+        int(tmdb_id), int(db_index), _normalize_media_type(media_type), visibility
     )
     return {
         "status": "success",
@@ -1602,10 +1128,8 @@ async def add_custom_catalog_item_api(catalog_id: str, payload: dict):
     if added:
         # Adding to a hidden/restricted catalog adopts that visibility onto the title
         cat_vis = catalog.get("visibility")
-        if cat_vis in ("owner", "tokens"):
-            await db.set_media_visibility(
-                int(tmdb_id), int(db_index), media_type, cat_vis, catalog.get("allowed_tokens") or []
-            )
+        if cat_vis == "owner":
+            await db.set_media_visibility(int(tmdb_id), int(db_index), media_type, cat_vis)
             visibility_synced = cat_vis
         if catalog.get("exclusive"):
             await db.mark_item_exclusive(catalog_id, int(tmdb_id), int(db_index), media_type, catalog.get("searchable", False))
@@ -1817,12 +1341,12 @@ async def update_settings_api(payload: dict) -> dict:
         del payload["session_secret"]
 
     # Type coercion and validation
-    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "subscription", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "jellyfin_auto_sync", "anilist_auto_sync"}
+    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "jellyfin_auto_sync", "anilist_auto_sync"}
     for key in bool_keys:
         if key in payload:
             payload[key] = bool(payload[key])
 
-    list_str_keys = {"auth_channels", "multi_tokens", "helper_tokens", "extra_databases", "global_search_channels", "anime_channels", "manual_channels"}
+    list_str_keys = {"auth_channels", "multi_tokens", "extra_databases", "global_search_channels", "anime_channels", "manual_channels"}
     for key in list_str_keys:
         if key in payload:
             if not isinstance(payload[key], list):
@@ -1882,19 +1406,6 @@ async def update_settings_api(payload: dict) -> dict:
                     detail=f"Invalid database URI (must start with mongodb:// or mongodb+srv://): {uri[:30]}…"
                 )
 
-    if "approver_ids" in payload:
-        if not isinstance(payload["approver_ids"], list):
-            raise HTTPException(status_code=400, detail="'approver_ids' must be a list.")
-        try:
-            payload["approver_ids"] = [int(v) for v in payload["approver_ids"] if str(v).strip()]
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail="All approver_ids must be integers.")
-
-    if "subscription_group_id" in payload:
-        try:
-            payload["subscription_group_id"] = int(payload["subscription_group_id"])
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=400, detail="'subscription_group_id' must be an integer.")
     def _validate_channel_id(channel: str, field: str) -> str:
         channel = str(channel).strip()
         if not channel:
@@ -2964,11 +2475,9 @@ async def _resolve_stream_parts(stream: dict) -> list:
 # The pieces below are shared by the per-title playlist and the franchise playlist
 # (Backend/fastapi/routes/franchise_routes.py), so both build stream links the same way.
 
-# The access token and the address every link of a playlist is built from
-async def playlist_context(token: Optional[str] = None) -> tuple:
-    if not token:
-        api_tokens = await db.get_all_api_tokens()
-        token = api_tokens[0].get("token") if api_tokens else "default"
+# The token segment and the address every playlist link is built from
+async def playlist_context() -> tuple:
+    token = addon_token()
 
     base_url = (SettingsManager.current().base_url or "").rstrip("/")
     if not base_url:
@@ -3050,7 +2559,12 @@ async def playlist_stream_lines(stream: dict, token: str, base_url: str, sub_ent
         if not p_chat or not p_msg:
             continue
         p_num = p.get("part_number") or p.get("part") or (p_idx + 1)
-        p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
+        try:
+            p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
+        except (TypeError, ValueError) as exc:
+            # A stored part that names no real message: leave it out, keep the rest
+            LOGGER.warning(f"[M3U EXPORT] skipped part {p_num} of {total_p}: {exc}")
+            continue
         lines.extend(block(f" (Part {p_num}/{total_p})", f"{base_url}/dl/{token}/{p_id}/video.mkv"))
     return lines
 
@@ -3093,7 +2607,7 @@ async def export_m3u_playlist_api(
     if not doc:
         raise HTTPException(status_code=404, detail="Media not found")
 
-    token, base_url = await playlist_context(token)
+    token, base_url = await playlist_context()
 
     show_title = doc.get("title") or "Playlist"
     imdb_id = doc.get("imdb_id") or ""
@@ -3142,7 +2656,8 @@ async def export_m3u_playlist_api(
                     quality_str = best_stream.get("quality", "HD")
                     name_extra = f" [{quality_str}]" if quality_str else ""
 
-                    def describe(part, name_extra=name_extra):
+                    def describe(part, name_extra=name_extra, attributes=attributes,
+                                 s_num=s_num, ep_tag_str=ep_tag_str, ep_title=ep_title):
                         return attributes, f"{show_title} - S{s_num:02d}E{ep_tag_str} - {ep_title}{part}{name_extra}"
 
                     lines.extend(await playlist_stream_lines(best_stream, token, base_url, sub_entries, describe))
@@ -3410,18 +2925,8 @@ async def execute_nyaa_api(payload: dict) -> dict:
 
 
 async def sync_jellyfin_api(payload: dict) -> dict:
-    from Backend.config import Telegram
     from Backend.helper.jellyfin_sync import sync_jellyfin_to_disk
-    token = (payload.get("token") or "").strip()
-    if not token:
-        tokens = await db.get_all_api_tokens()
-        token = tokens[0]["token"] if tokens else ""
-    if not token:
-        try:
-            tok_doc = await db.add_api_token("Jellyfin Sync", user_id=int(Telegram.OWNER_ID) if Telegram.OWNER_ID else None, subscription_exempt=True)
-            token = tok_doc.get("token") or "default"
-        except Exception:
-            token = "default"
+    token = addon_token()
 
     target_dir = (payload.get("target_dir") or "./jellyfin_library").strip()
     include_nfos = bool(payload.get("include_nfos", True))
@@ -3435,18 +2940,8 @@ async def sync_jellyfin_api(payload: dict) -> dict:
 
 
 async def download_jellyfin_library_api(token: str = Query(""), include_nfos: bool = Query(True)):
-    from Backend.config import Telegram
     from Backend.helper.jellyfin_sync import build_jellyfin_zip_buffer
-    tok = token.strip()
-    if not tok:
-        tokens = await db.get_all_api_tokens()
-        tok = tokens[0]["token"] if tokens else ""
-    if not tok:
-        try:
-            tok_doc = await db.add_api_token("Jellyfin Sync", user_id=int(Telegram.OWNER_ID) if Telegram.OWNER_ID else None, subscription_exempt=True)
-            tok = tok_doc.get("token") or "default"
-        except Exception:
-            tok = "default"
+    tok = addon_token()
 
     try:
         buf = await build_jellyfin_zip_buffer(tok, include_nfos)

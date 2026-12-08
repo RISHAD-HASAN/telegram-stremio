@@ -85,6 +85,24 @@ def ref_of(item: Dict[str, Any]) -> Ref:
     return (_media_type(item.get("media_type")), int(item.get("tmdb_id")))
 
 
+def stored_list(value: Any) -> List[Any]:
+    """A stored list field as a list: a document that holds something else gives []."""
+    return value if isinstance(value, list) else []
+
+
+def stored_members(franchise: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The member list of a stored franchise, without the entries that are not objects."""
+    return [m for m in stored_list(franchise.get("members")) if isinstance(m, dict)]
+
+
+def _safe_ref(item: Dict[str, Any]) -> Optional[Ref]:
+    """ref_of() for stored data: None instead of an exception on a broken entry."""
+    try:
+        return ref_of(item)
+    except (FranchiseError, TypeError, ValueError):
+        return None
+
+
 def valid_franchise_id(value: Any) -> bool:
     return bool(_ID_SHAPE.match(str(value or "")))
 
@@ -316,9 +334,13 @@ def automatic_entries(members: List[Dict[str, Any]], docs: Dict[Ref, Optional[di
     """
     entries: List[Dict[str, Any]] = []
     placed = set()
-    for member in members:
-        ref = ref_of(member)
-        if ref in placed:
+    # A stored `members` can be any shape (an old document, a hand edit): read
+    # it as a list of objects and nothing else.
+    for member in members if isinstance(members, list) else []:
+        if not isinstance(member, dict):
+            continue
+        ref = _safe_ref(member)
+        if ref is None or ref in placed:
             continue
         placed.add(ref)
         base = {"media_type": ref[0], "tmdb_id": ref[1], "db_index": int(member.get("db_index") or 1)}
@@ -361,8 +383,8 @@ def release_items(members: List[Dict[str, Any]], docs: Dict[Ref, Optional[dict]]
     problems: List[dict] = []
     placed = set()
     for position, member in enumerate(members):
-        ref = ref_of(member)
-        if ref in placed:
+        ref = _safe_ref(member)
+        if ref is None or ref in placed:
             continue
         placed.add(ref)
         doc = docs.get(ref)
@@ -488,7 +510,8 @@ def entries_from_items(items: List[dict], docs: Dict[Ref, Optional[dict]]) -> Li
 
 def stored_order(franchise: Dict[str, Any], order_type: str) -> Optional[List[Dict[str, Any]]]:
     """The entries an admin saved for this order, or None when it was never curated."""
-    saved = (franchise.get("orders") or {}).get(order_type)
+    orders = franchise.get("orders")
+    saved = orders.get(order_type) if isinstance(orders, dict) else None
     if isinstance(saved, dict) and isinstance(saved.get("entries"), list):
         return saved["entries"]
     return None
@@ -507,7 +530,7 @@ def resolve_order(franchise: Dict[str, Any], order_type: Optional[str], docs: Di
     if requested not in ORDER_TYPES:
         raise FranchiseError(f"Unknown order '{requested}'. Use one of: {', '.join(ORDER_TYPES)}.")
 
-    members = franchise.get("members") or []
+    members = stored_members(franchise)
     result: Dict[str, Any] = {
         "order": requested, "used": requested, "fallback": False, "curated": False,
         "approximate": False, "estimated_dates": 0, "notice": "",
@@ -535,19 +558,18 @@ def resolve_order(franchise: Dict[str, Any], order_type: Optional[str], docs: Di
             result["curated"] = True
         names = {}
         for member in members:
-            try:
-                names[ref_of(member)] = member.get("title") or ""
-            except (FranchiseError, TypeError, ValueError):
-                continue
+            ref = _safe_ref(member)
+            if ref is not None:
+                names[ref] = member.get("title") or ""
         items, problems = expand_entries(entries, docs, names)
         result.update(items=items, problems=problems, entries=entries)
 
     # Library titles of the franchise that a curated order does not mention
     mentioned = {(i["media_type"], i["tmdb_id"]) for i in result["entries"]}
     result["unplaced"] = [
-        {"media_type": m["media_type"], "tmdb_id": m["tmdb_id"], "db_index": m.get("db_index") or 1, "title": m.get("title") or ""}
+        {"media_type": ref[0], "tmdb_id": ref[1], "db_index": m.get("db_index") or 1, "title": m.get("title") or ""}
         for m in members
-        if ref_of(m) not in mentioned and docs.get(ref_of(m))
+        if (ref := _safe_ref(m)) is not None and ref not in mentioned and docs.get(ref)
     ] if result["curated"] else []
     return result
 
@@ -622,10 +644,13 @@ def title_order(franchise: Dict[str, Any]) -> List[Ref]:
     entries = stored_order(franchise, chosen) if chosen in STORED_ORDERS else None
     if entries is None:
         entries = stored_order(franchise, "recommended") or []
-    members = [ref_of(m) for m in franchise.get("members") or []]
+    # A stored member can lack a media_type or tmdb_id (an interrupted detection,
+    # a title whose ids changed); it must not stop the whole franchise. Members
+    # that cannot name a library record are skipped, not fatal.
+    members = [ref for ref in (_safe_ref(m) for m in stored_members(franchise)) if ref]
     known = set(members)
     seen, found = set(), []
-    for ref in [ref_of(e) for e in entries] + members:
+    for ref in [ref for ref in (_safe_ref(e) for e in entries) if ref] + members:
         if ref in known and ref not in seen:
             seen.add(ref)
             found.append(ref)
@@ -634,7 +659,7 @@ def title_order(franchise: Dict[str, Any]) -> List[Ref]:
 
 def franchise_refs(franchise: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every title a franchise refers to: its members and whatever its saved orders name."""
-    refs = list(franchise.get("members") or [])
+    refs = list(stored_members(franchise))
     for name in STORED_ORDERS:
         refs.extend(stored_order(franchise, name) or [])
     return refs
@@ -764,11 +789,11 @@ def merge_detected(
         franchise = dict(existing)
         before = {k: existing.get(k) for k in ("name", "members", "missing", "anilist_ids", "has_cycle")}
 
-    excluded = {(str(x.get("media_type")), int(x.get("tmdb_id"))) for x in franchise.get("excluded") or []}
-    members = [m for m in auto_members if ref_of(m) not in excluded]
-    auto_refs = {ref_of(m) for m in members}
-    for kept in franchise.get("members") or []:
-        if (kept.get("manual") or partial) and ref_of(kept) not in auto_refs:
+    excluded = {ref for ref in (_safe_ref(x) for x in stored_list(franchise.get("excluded")) if isinstance(x, dict)) if ref}
+    members = [m for m in auto_members if _safe_ref(m) not in excluded]
+    auto_refs = {ref for ref in (_safe_ref(m) for m in members) if ref}
+    for kept in stored_members(franchise):
+        if (kept.get("manual") or partial) and _safe_ref(kept) not in auto_refs:
             members.append(kept)
     if partial and existing is not None:
         missing = missing or list(existing.get("missing") or [])
@@ -843,7 +868,9 @@ async def detect_franchises(
             refs = set()
             for member in detected["members"]:
                 for entry in member["entries"]:
-                    refs.add(ref_of(entry))
+                    ref = _safe_ref(entry)
+                    if ref is not None:
+                        refs.add(ref)
             best, score = None, 0
             for candidate in stored:
                 if candidate["_id"] in claimed:
@@ -943,9 +970,14 @@ def clean_name(name: Any) -> str:
 def add_member(franchise: Dict[str, Any], doc: Dict[str, Any]) -> bool:
     """Add a library title by hand. False when it is already there."""
     ref = ref_of(doc)
-    franchise["excluded"] = [x for x in franchise.get("excluded") or [] if (str(x.get("media_type")), int(x.get("tmdb_id"))) != ref]
+    # Stored lists are read through _safe_ref: one broken entry must not make every
+    # write to this franchise fail.
+    franchise["excluded"] = [x for x in stored_list(franchise.get("excluded"))
+                             if not isinstance(x, dict) or _safe_ref(x) != ref]
     members = franchise.setdefault("members", [])
-    if any(ref_of(m) == ref for m in members):
+    if not isinstance(members, list):
+        members = franchise["members"] = []
+    if any(_safe_ref(m) == ref for m in members if isinstance(m, dict)):
         return False
     members.append(member_from_doc(doc, {"manual": True}))
     return True
@@ -954,14 +986,18 @@ def add_member(franchise: Dict[str, Any], doc: Dict[str, Any]) -> bool:
 def remove_member(franchise: Dict[str, Any], media_type: str, tmdb_id: int) -> bool:
     """Take a title out of the franchise and out of its saved orders, and keep it out on later syncs."""
     ref = (_media_type(media_type), int(tmdb_id))
-    members = franchise.get("members") or []
-    kept = [m for m in members if ref_of(m) != ref]
+    members = stored_list(franchise.get("members"))
+    kept = [m for m in members if not isinstance(m, dict) or _safe_ref(m) != ref]
     removed = len(kept) != len(members)
     franchise["members"] = kept
-    excluded = franchise.setdefault("excluded", [])
-    if not any((str(x.get("media_type")), int(x.get("tmdb_id"))) == ref for x in excluded):
+    excluded = franchise.get("excluded")
+    if not isinstance(excluded, list):
+        excluded = franchise["excluded"] = []
+    # A broken entry stays as it is; it only has to stop the comparison from raising
+    if not any(_safe_ref(x) == ref for x in excluded if isinstance(x, dict)):
         excluded.append({"media_type": ref[0], "tmdb_id": ref[1]})
-    for saved in (franchise.get("orders") or {}).values():
+    orders = franchise.get("orders")
+    for saved in (orders.values() if isinstance(orders, dict) else []):
         if isinstance(saved, dict) and isinstance(saved.get("entries"), list):
             before = len(saved["entries"])
             saved["entries"] = [e for e in saved["entries"] if (e.get("media_type"), e.get("tmdb_id")) != ref]
@@ -996,11 +1032,8 @@ def franchises_of(franchises: Iterable[Dict[str, Any]], media_type: str, tmdb_id
     ref = (_media_type(media_type), int(tmdb_id))
     found = []
     for franchise in franchises:
-        for member in franchise.get("members") or []:
-            try:
-                if ref_of(member) == ref:
-                    found.append(franchise)
-                    break
-            except (FranchiseError, TypeError, ValueError):
-                continue
+        for member in stored_members(franchise):
+            if _safe_ref(member) == ref:
+                found.append(franchise)
+                break
     return found

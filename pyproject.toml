@@ -45,6 +45,9 @@ zstd = [
 [dependency-groups]
 dev = [
     "deptry>=0.23.1",
+    "pip-audit>=2.10.1",
+    "pytest-cov>=6.0",
+    "ruff>=0.14",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
 ]
@@ -53,3 +56,34 @@ dev = [
 asyncio_mode = "auto"
 testpaths = ["tests", "Backend/tests"]
 pythonpath = [".", "tools"]
+# `-m "not network"` runs the suite without internet access; the network tests
+# call live metadata APIs and are skipped by default in that mode.
+markers = [
+    "network: needs internet access (live TMDB/AniList/Jikan/nyaa calls)",
+]
+addopts = "-m 'not network'"
+
+[tool.coverage.run]
+# Entry points and the web templates are exercised through the test client,
+# not by importing them directly.
+source = ["Backend"]
+omit = ["Backend/tests/*"]
+
+[tool.coverage.report]
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.ruff]
+target-version = "py311"
+# The code base has long lines in data tables and route registrations.
+line-length = 130
+
+[tool.ruff.lint]
+# F: real errors (undefined names, unused imports); E9: syntax/runtime errors.
+# The style rules are not enforced yet; `ruff check --select B` is a good next
+# step for a contributor looking for work.
+select = ["F", "E9"]

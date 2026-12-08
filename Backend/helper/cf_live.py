@@ -33,8 +33,8 @@ async def apply_report(member: str, client_index, dc, streams: list) -> None:
         total = int(s.get("bytes") or 0)
         entry = ACTIVE_STREAMS.get(sid)
         if entry is None:
+            # The owner is the only viewer: no name to look up
             token = str(s.get("token") or "")
-            token_data = await db.get_api_token(token) if token else None
             entry = {
                 "stream_id": sid,
                 "msg_id": s.get("msg"),
@@ -54,7 +54,7 @@ async def apply_report(member: str, client_index, dc, streams: list) -> None:
                 "meta": {
                     "title": await _lookup_title(s.get("file"), s.get("name") or ""),
                     "file_name": s.get("name"),
-                    "user_name": token_data.get("name", "Unknown") if token_data else "Unknown",
+                    "user_name": "Owner",
                     "token": token,
                     "client_host": s.get("ip"),
                     "source": "cloudflare",
@@ -62,8 +62,8 @@ async def apply_report(member: str, client_index, dc, streams: list) -> None:
                 },
             }
             ACTIVE_STREAMS[sid] = entry
-            if client_index in work_loads:
-                work_loads[client_index] += 1
+            if client_index is not None:
+                work_loads[client_index] = work_loads.get(client_index, 0) + 1
         elapsed = last_ts - entry["last_ts"]
         if elapsed > 0:
             entry["instant_mbps"] = (total - entry["total_bytes"]) / MIB / elapsed
@@ -89,7 +89,7 @@ def _finish(sid: str, entry: dict) -> None:
     })
     idx = entry.get("client_index")
     if idx in work_loads:
-        work_loads[idx] = max(0, work_loads[idx] - 1)
+        work_loads[idx] = max(0, work_loads.get(idx, 0) - 1)
         prev = client_avg_mbps.get(idx, 0.0)
         client_avg_mbps[idx] = entry["avg_mbps"] if prev == 0.0 else 0.5 * prev + 0.5 * entry["avg_mbps"]
     RECENT_STREAMS.appendleft(entry)

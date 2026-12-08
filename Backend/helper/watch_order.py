@@ -13,7 +13,6 @@ that look alike. A franchise is named after an AniList id that belongs to it
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict, deque
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
@@ -162,7 +161,9 @@ class WatchOrderBuilder:
         max_requests: Optional[int] = DEFAULT_MAX_REQUESTS,
         expand_depth: int = DEFAULT_EXPAND_DEPTH,
     ):
-        self.entries = entries
+        # Library entries come from the database: read them as a list of objects
+        # and skip the rest, so one broken document cannot stop the scan.
+        self.entries = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
         self._fetcher = relations_fetcher
         self._cache = relations_cache if relations_cache is not None else {}
         self._stale = stale_cache if stale_cache is not None else {}
@@ -172,7 +173,7 @@ class WatchOrderBuilder:
         self._key_to_index: Dict[Key, int] = {}
         # key -> every entry with that key (two library titles can share an id)
         self._key_to_entries: Dict[Key, List[Dict[str, Any]]] = defaultdict(list)
-        for i, entry in enumerate(entries):
+        for i, entry in enumerate(self.entries):
             key = _anime_key(entry)
             if key:
                 self._key_to_index[key] = i
@@ -207,9 +208,17 @@ class WatchOrderBuilder:
         source_key: Key = ("anilist", str(anilist_id))
         joined: List[Tuple[int, str]] = []
         for rel in relations or []:
+            # AniList answers come straight from JSON: one entry that is not an
+            # object must not abort the whole library scan
+            if not isinstance(rel, dict):
+                continue
             rel_type = rel.get("relation_type")
             rel_id = rel.get("anilist_id")
-            if not rel_type or not rel_id:
+            if not isinstance(rel_type, str) or not rel_id:
+                continue
+            try:
+                int(rel_id)
+            except (TypeError, ValueError):
                 continue
             # Manga and novels are related works, not something to watch
             if (rel.get("type") or "ANIME") != "ANIME":

@@ -9,6 +9,7 @@ from Backend import StartTime, __version__, db
 from Backend.fastapi.security.credentials import get_current_user, is_authenticated, require_auth, revoke_session, verify_credentials
 from Backend.fastapi.themes import get_all_themes, get_theme, theme_key
 from Backend.helper.analytics import client_ip_from, get_activity_overview
+from Backend.helper.personal import addon_token
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.cf_live import is_active_stream
 from Backend.helper.custom_dl import ACTIVE_STREAMS
@@ -156,7 +157,6 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-    api_tokens = await db.get_all_api_tokens()
     ctx = _base_context(request)
     ctx.update({
         "current_user": get_current_user(request),
@@ -164,37 +164,9 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
         "db_index": db_index,
         "media_type": media_type,
         "media_details": media_details,
-        "api_token": api_tokens[0].get("token") if api_tokens else None,
+        "owner_token": addon_token(),
     })
     return templates.TemplateResponse(request=request, name="media_edit.html", context=ctx)
-
-
-# Subscription management shell
-async def admin_subscriptions_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="subscriptions_manage.html", context=ctx)
-
-
-# Access management shell
-async def admin_access_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="access_manage.html", context=ctx)
-
-
-# Content requests shell (admin)
-async def admin_requests_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="requests_manage.html", context=ctx)
-
-
-# Public request page (no auth)
-async def public_request_page(request: Request):
-    ctx = _base_context(request)
-    ctx["is_authenticated"] = is_authenticated(request)
-    return templates.TemplateResponse(request=request, name="request_public.html", context=ctx)
 
 
 # Custom catalogs shell
@@ -221,6 +193,8 @@ async def tools_page(request: Request, _: bool = Depends(require_auth)):
     settings = SettingsManager.current()
     ctx["auth_channels"] = list(settings.auth_channels)
     ctx["channel_titles"] = settings.channel_titles or {}
+    # The Jellyfin sync and the install link both stream as the owner
+    ctx["owner_token"] = addon_token()
     return templates.TemplateResponse(request=request, name="tools.html", context=ctx)
 
 

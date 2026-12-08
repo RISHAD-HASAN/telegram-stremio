@@ -82,13 +82,13 @@ Files that could not be matched go to the skip channel, if one is set.
 
 ## Bot commands
 
-All commands are sent to the bot in a private chat. Except for `/start` and
-`/status`, they answer only the owner (`OWNER_ID`).
+All commands are sent to the bot in a private chat, and they answer only the
+owner (`OWNER_ID`). There is one user on the server, so there is no
+subscription and nothing to share.
 
 | Command | What it does |
 | --- | --- |
-| `/start` | Replies with your personal addon link. With the subscription system on, it shows the plans or your subscription instead. Without subscriptions only the owner gets an answer. |
-| `/status` | Shows your subscription status (subscription system) |
+| `/start` | Replies with the addon link |
 | `/scan_files 100-250` | Indexes messages 100 to 250 of the first auth channel. Also accepts a channel ID before the range, a single message link, or a start and an end link. |
 | `/resolve_nyaa 3200-3227 https://nyaa.si/view/<id>` | Matches a range of batch-release files against the file list of a nyaa.si torrent, then indexes them |
 | `/tidy` | Checks every indexed stream against Telegram, removes dead ones and cleans up empty entries |
@@ -104,7 +104,7 @@ Telegram User Session).
 | --- | --- |
 | Dashboard | Library overview, active streams, setup checklist, update notice |
 | Media Management | Browse, search, edit and delete titles; add subtitles; export M3U playlists; rescan metadata |
-| Catalogs | Custom catalogs: which titles they contain, whether they are visible, exclusive or searchable |
+| Catalogs | Custom catalogs: which titles they contain, and whether they are shown in the add-on, exclusive or searchable |
 | Access | Tokens and users: create, limit, expire, revoke; per-user statistics |
 | Subscriptions | Plans and pending approvals |
 | Requests | Titles requested through the public request page (`/request`) |
@@ -165,8 +165,8 @@ python season2mpv.py "Harbor Lights" --addon "https://example.org/stremio/<token
 
 On a title's page in Media Management, the playlist buttons download an
 `.m3u8` file for the movie, a season or a single episode. Any player that
-opens M3U playlists can use it. The links inside contain an access token, so
-treat the file like a password.
+opens M3U playlists can use it. The links inside stream as you, so treat the
+file like a password.
 
 ### Anime franchises
 
@@ -230,7 +230,7 @@ those bots and not on yours.
 
 ## Backups
 
-**Settings → Backup & Restore** exports settings, catalogs, plans and tokens
+**Settings → Backup & Restore** exports settings and catalogs
 to a file and restores them. The admin password and session secret are left
 out of the export. The media index itself lives in MongoDB; back it up with
 MongoDB's own tools (`mongodump`).

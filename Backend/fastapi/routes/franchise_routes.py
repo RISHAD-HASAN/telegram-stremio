@@ -23,7 +23,6 @@ from Backend.fastapi.routes.api_routes import (
     playlist_stream_lines,
     playlist_subtitles,
 )
-from Backend.fastapi.routes.stremio_routes import _token_can_view
 from Backend.helper import franchise as fr
 from Backend.helper.franchise import FranchiseError
 
@@ -55,7 +54,9 @@ def _curated(franchise: Dict[str, Any]) -> List[str]:
 
 
 def _summary(franchise: Dict[str, Any]) -> Dict[str, Any]:
-    members = franchise.get("members") or []
+    # Stored data: a member list that is not a list, or holds a null, must not
+    # break the list, the search or the manifest that all build on this summary
+    members = fr.stored_members(franchise)
     return {
         "id": franchise["_id"],
         "name": franchise.get("name") or "",
@@ -68,7 +69,7 @@ def _summary(franchise: Dict[str, Any]) -> Dict[str, Any]:
         "titles": len(members),
         "series": sum(1 for m in members if m.get("media_type") == "tv"),
         "movies": sum(1 for m in members if m.get("media_type") == "movie"),
-        "not_in_library": len(franchise.get("missing") or []),
+        "not_in_library": len(fr.stored_list(franchise.get("missing"))),
         "has_cycle": bool(franchise.get("has_cycle")),
         "synced_at": _iso(franchise.get("synced_at")),
         "updated_at": _iso(franchise.get("updated_at")),
@@ -121,7 +122,7 @@ def _title_payload(member: Dict[str, Any], doc: Optional[dict]) -> Dict[str, Any
 
 
 async def _detail(franchise: Dict[str, Any], order: Optional[str] = None) -> Dict[str, Any]:
-    members = franchise.get("members") or []
+    members = fr.stored_members(franchise)
     docs = await fr.load_docs(db, fr.franchise_refs(franchise))
     try:
         resolved = fr.resolve_order(franchise, order, docs)
@@ -130,10 +131,16 @@ async def _detail(franchise: Dict[str, Any], order: Optional[str] = None) -> Dic
 
     qualities = sorted({q for item in resolved["items"] for q in item["qualities"] if q})
     summary = _summary(franchise)
+    # A member that names no library record has no page to render; the rest do
+    titles = [
+        _title_payload(m, docs.get(ref))
+        for m in members
+        if (ref := fr._safe_ref(m)) is not None
+    ]
     return {
         "franchise": summary,
-        "titles": [_title_payload(m, docs.get(fr.ref_of(m))) for m in members],
-        "missing": franchise.get("missing") or [],
+        "titles": titles,
+        "missing": fr.stored_list(franchise.get("missing")),
         "order": _order_payload(resolved),
         "qualities": qualities,
         "playlist_url": playlist_url(summary["id"], resolved["order"]),
@@ -148,7 +155,7 @@ async def list_franchises_api(query: str = "") -> dict:
     found = []
     for franchise in await db.list_franchises():
         if wanted:
-            haystack = [franchise.get("name") or ""] + [m.get("title") or "" for m in franchise.get("members") or []]
+            haystack = [franchise.get("name") or ""] + [m.get("title") or "" for m in fr.stored_members(franchise)]
             if not any(wanted in text.lower() for text in haystack):
                 continue
         found.append(_summary(franchise))
@@ -176,7 +183,7 @@ async def preview_franchise_order_api(franchise_id: str, payload: dict) -> dict:
     except FranchiseError as e:
         raise _bad_request(e)
     docs = await fr.load_docs(db, entries)
-    names = {fr.ref_of(m): m.get("title") or "" for m in franchise.get("members") or []}
+    names = {ref: m.get("title") or "" for m in fr.stored_members(franchise) if (ref := fr._safe_ref(m)) is not None}
     items, problems = fr.expand_entries(entries, docs, names)
     return {"entries": entries, "items": [fr.public_item(i) for i in items], "problems": problems, "count": len(items)}
 
@@ -227,7 +234,7 @@ async def save_franchise_order_api(franchise_id: str, order_type: str, payload: 
         entries = fr.normalize_entries((payload or {}).get("entries"))
         docs = await fr.load_docs(db, entries)
         unknown = [e for e in entries if not docs.get((e["media_type"], e["tmdb_id"]))]
-        known = {fr.ref_of(m) for m in franchise.get("members") or []}
+        known = {ref for m in fr.stored_members(franchise) if (ref := fr._safe_ref(m)) is not None}
         unknown = [e for e in unknown if (e["media_type"], e["tmdb_id"]) not in known]
         if unknown:
             raise FranchiseError(f"{fr.describe_entry(unknown[0])} is not in the library.")
@@ -285,7 +292,7 @@ async def detect_franchises_api(payload: Optional[dict] = None) -> dict:
     options: Dict[str, Any] = {"refresh_all": bool(payload.get("refresh"))}
     if payload.get("franchise_id"):
         franchise = await _require_franchise(payload["franchise_id"])
-        options = {"refresh_ids": [int(i) for i in franchise.get("anilist_ids") or [] if str(i).isdigit()]}
+        options = {"refresh_ids": [int(i) for i in fr.stored_list(franchise.get("anilist_ids")) if str(i).isdigit()]}
     started = fr.start_detection(db, **options)
     return {
         "started": started,
@@ -304,13 +311,6 @@ def _attribute(value: Any) -> str:
     return str(value if value is not None else "").replace('"', "'")
 
 
-def _viewer_may_play(viewer: Optional[dict], doc: dict) -> bool:
-    """A token only gets links for titles its add-on would show; an admin session gets all."""
-    if viewer is None:
-        return True
-    return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], viewer)
-
-
 def _stream_for(streams: List[dict], quality: Optional[str]) -> tuple:
     """(file, matched): the file with the wanted quality label, else the usual first file."""
     wanted = str(quality or "").strip().lower()
@@ -327,16 +327,9 @@ async def export_franchise_m3u_api(
     order: Optional[str] = None,
     quality: Optional[str] = None,
     token: Optional[str] = None,
-    viewer: Optional[dict] = None,
 ) -> Response:
-    """One continuous playlist of a franchise, in the chosen order.
-
-    viewer is the verified token record when the request came with a token, None for
-    a signed-in admin.
-    """
+    """One continuous playlist of a franchise, in the chosen order."""
     franchise = await _require_franchise(franchise_id)
-    if viewer is not None and (viewer.get("subscription_expired") or viewer.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="This access token cannot stream right now.")
 
     docs = await fr.load_docs(db, fr.franchise_refs(franchise))
     try:
@@ -344,9 +337,8 @@ async def export_franchise_m3u_api(
     except FranchiseError as e:
         raise _bad_request(e)
 
-    token, base_url = await playlist_context(token)
-    items = [item for item in resolved["items"] if _viewer_may_play(viewer, item["doc"])]
-    hidden = len(resolved["items"]) - len(items)
+    token, base_url = await playlist_context()
+    items = resolved["items"]
     if not items:
         raise HTTPException(status_code=404, detail="Nothing in this franchise can be played.")
 
@@ -355,18 +347,15 @@ async def export_franchise_m3u_api(
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", f"#PLAYLIST:{name} - {label} order"]
     if resolved["notice"]:
         lines.append(f"# {resolved['notice']}")
-    if viewer is None:
-        # Details name titles; a token gets only what it may see
-        for problem in resolved["problems"]:
-            lines.append(f"# Left out: {problem['detail']}")
-        for title in resolved["unplaced"]:
-            lines.append(f"# Not in this saved order: {title['title']}")
-    if hidden:
-        lines.append(f"# Left out: {hidden} item{'' if hidden == 1 else 's'} this access token may not see.")
+    for problem in resolved["problems"]:
+        lines.append(f"# Left out: {problem['detail']}")
+    for title in resolved["unplaced"]:
+        lines.append(f"# Not in this saved order: {title['title']}")
 
     group = _attribute(name)
     width = max(3, len(str(len(items))))
     fallbacks = 0
+    written = 0
     for position, item in enumerate(items, start=1):
         doc, record = item["doc"], item["record"]
         stream, matched = _stream_for(fr.live_streams(record), quality)
@@ -406,6 +395,7 @@ async def export_franchise_m3u_api(
                 )
 
         lines.extend(await playlist_stream_lines(stream, token, base_url, sub_entries, describe))
+        written += 1
 
     if quality and fallbacks:
         lines.insert(3, (
@@ -418,5 +408,5 @@ async def export_franchise_m3u_api(
     response = playlist_response(lines, filename_out)
     response.headers["X-Franchise-Order"] = resolved["used"]
     response.headers["X-Franchise-Approximate"] = "1" if resolved["approximate"] else "0"
-    response.headers["X-Franchise-Items"] = str(len(items))
+    response.headers["X-Franchise-Items"] = str(written)
     return response

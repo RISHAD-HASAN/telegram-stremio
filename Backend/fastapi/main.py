@@ -217,6 +217,44 @@ app.add_middleware(
 )
 
 
+# Headers that cost nothing and close the usual browser-side findings:
+# the panel cannot be framed by another site (clickjacking), a browser cannot
+# sniff a video or JSON response into another type, and the referrer of a page
+# that carries an add-on URL is not sent to third-party artwork hosts.
+# No CSP: the templates load Tailwind, fonts and Font Awesome from CDNs.
+_SETTLE_HEADERS = {
+    "X-Frame-Options": "SAMEORIGIN",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+}
+
+
+class SettleHeadersMiddleware:
+    """Adds the fixed security headers to every response, streaming included."""
+
+    def __init__(self, application):
+        self.app = application
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                present = {name.lower() for name, _ in headers}
+                for name, value in _SETTLE_HEADERS.items():
+                    if name.lower().encode() not in present:
+                        headers.append((name.lower().encode(), value.encode()))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(SettleHeadersMiddleware)
+
 try:
     app.mount("/static", StaticFiles(directory="Backend/fastapi/static"), name="static")
 except Exception:

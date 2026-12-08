@@ -57,9 +57,8 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 - One playlist for a whole franchise:
   `/api/media/playlist/franchise.m3u8?franchise_id=...&order=...&quality=...`.
   It uses the same links, subtitles and split-file handling as the per-title
-  playlist. With `token=` it lists only what that token may see; without one
-  it needs an admin session. Files the link checker found removed from
-  Telegram are left out.
+  playlist, and needs a panel session. Files the link checker found removed
+  from Telegram are left out.
 - A franchise switched on with "Show in the add-on" appears in Stremio and
   Nuvio as one series holding the whole franchise in its default order, so
   "next episode" runs from one title into the next, and as a "Franchises"
@@ -67,23 +66,20 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   "Franchises & Universes" gets a folder per franchise. Nothing is shown
   until a franchise is switched on.
 
-- `PERSONAL=true`: a personal installation without access tokens. The add-on
-  URL is `/stremio/me/manifest.json`, `/dl/me/…`, `/sub/me/…` and
-  `/webdav/me/…` serve the owner without expiry or data limits, the bot hands
-  the token-free link to the owner, and the Tokens, Plans and Requests pages
-  are not served (404) and leave the navigation. Tokens in the database are
-  kept, so switching back is lossless. New *Show Tokens, Plans and Requests*
-  switch on the Settings page (`hide_shared_pages`), which follows `PERSONAL`
-  unless set explicitly; it is the only way back to those pages on a personal
-  server. Every token-taking route now
-  depends on `helper/personal.resolve_token`, so the two modes cannot drift
-  apart; old installed links with a real token keep working.
+- The server serves one person. There is no personal mode and no shared mode:
+  the access-token list, plans, subscriptions, payment approvals, content
+  requests and the per-user "own bots" are deleted from the code, the API and
+  the panel, together with the `PERSONAL` flag and the *Show Tokens, Plans and
+  Requests* switch. The add-on link is `/stremio/me/manifest.json`, and
+  `/dl/me/…`, `/sub/me/…` and `/webdav/me/…` serve the owner without expiry or
+  data limits. Every token-taking route reads the owner through
+  `helper/personal.resolve_token`, so links already installed with a real
+  token keep working: any token segment is treated as you. The bot answers
+  only `OWNER_ID`.
 - Nuvio collections (`/{token}/nuvio-collection.json` and the section
-  variants) work unchanged on a personal server, and a catalog that holds only
-  owner-only titles is no longer dropped from them. The visibility rules of
-  the manifest, the catalog pages and the library queries now treat a personal
-  server as the owner: a title marked owner-only is listed and plays instead
-  of disappearing from the catalogue and from the add-on.
+  variants) work as before, and a catalog that holds only owner-only titles is
+  no longer dropped from them. A title marked owner-only is listed and plays
+  instead of disappearing from the catalogue and from the add-on.
 - `tools/explain.py`: shows how a file name would be indexed — cleaned name,
   title, season, episode, absolute number, quality, part number, or the reason
   it would be skipped. Offline, no database or provider needed, so it answers
@@ -219,9 +215,9 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   removing a title raised on an `orders` that is not an object; those three now
   read stored data the same way (`tests/test_franchise_api.py`).
 - The add-on URL the server put into the manifest's reinstall field and the
-  configure page named no token on a shared server (`/stremio//manifest.json`,
-  a 404). It now names the token the page is for
-  (`tests/test_personal_mode.py`).
+  configure page could name no token at all (`/stremio//manifest.json`, a 404).
+  It now always names the owner's segment, `/stremio/me/manifest.json`
+  (`tests/test_owner_identity.py`).
 - The watch-order scan's entry loop read every library document as an object,
   so one broken document ended the scan. Such an entry is skipped now.
 - Playback analytics (`helper/analytics.py`) read `db.dbs["tracking"]` inside a

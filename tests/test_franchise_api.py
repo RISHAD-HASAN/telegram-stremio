@@ -315,22 +315,6 @@ async def test_the_detection_status_is_readable(library):
 # The playlist, and who may see what in it
 # --------------------------------------------------------------------------
 
-def test_an_admin_session_may_play_anything():
-    assert routes._viewer_may_play(None, {"visibility": "owner"}) is True
-
-
-def test_a_token_only_gets_what_its_addon_shows():
-    assert routes._viewer_may_play({"user_id": 5}, {"visibility": "owner"}) is False
-    assert routes._viewer_may_play({"user_id": 5}, {"visibility": "public"}) is True
-
-
-def test_the_owner_token_may_play_an_owner_only_title(monkeypatch):
-    from Backend.config import Telegram
-
-    monkeypatch.setattr(Telegram, "OWNER_ID", 5)
-    assert routes._viewer_may_play({"user_id": 5}, {"visibility": "owner"}) is True
-
-
 def test_the_wanted_quality_is_used_when_it_is_there():
     streams = [{"id": "a", "quality": "1080p"}, {"id": "b", "quality": "720p"}]
     assert routes._stream_for(streams, "720p") == ({"id": "b", "quality": "720p"}, True)
@@ -351,40 +335,20 @@ async def test_a_playlist_for_an_unknown_franchise_is_a_404(library):
     assert error.value.status_code == 404
 
 
-async def test_a_playlist_holds_back_titles_a_token_may_not_see(library, monkeypatch):
+async def test_a_playlist_plays_an_owner_only_title(library, monkeypatch):
+    """The owner is the only viewer: a title hidden from the add-on still plays in a playlist."""
     library.docs[("movie", 20)]["visibility"] = "owner"
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
-    result = await routes.export_franchise_m3u_api("fr1", token=None, viewer={"user_id": 7})
-    text = result.body.decode()
-    assert "Film 20" not in text.replace("#", "")
-    assert "may not see" in text
-
-
-async def test_a_playlist_with_nothing_playable_is_a_404(library, monkeypatch):
-    library.docs[("movie", 20)]["visibility"] = "owner"
-    library.docs[("tv", 10)]["visibility"] = "owner"
-
-    async def contexts(token=None):
-        return ("tok", "http://base")
-
-    monkeypatch.setattr(routes, "playlist_context", contexts)
-    with pytest.raises(HTTPException) as error:
-        await routes.export_franchise_m3u_api("fr1", viewer={"user_id": 7})
-    assert error.value.status_code == 404
-
-
-async def test_a_token_that_cannot_stream_right_now_is_a_403(library):
-    with pytest.raises(HTTPException) as error:
-        await routes.export_franchise_m3u_api("fr1", viewer={"subscription_expired": True})
-    assert error.value.status_code == 403
+    result = await routes.export_franchise_m3u_api("fr1", token=None)
+    assert "/dl/tok/m20/" in result.body.decode()
 
 
 async def test_the_playlist_is_a_response_of_the_playlist_type(library, monkeypatch):
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -401,7 +365,7 @@ async def test_a_playlist_for_a_curated_order_mentions_what_it_left_out(library,
     library.franchises["fr1"]["orders"] = {"custom": {"entries": [
         {"kind": "title", "media_type": "movie", "tmdb_id": 20, "db_index": 1}]}}
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -413,7 +377,7 @@ async def test_a_playlist_for_a_curated_order_mentions_what_it_left_out(library,
 
 
 async def test_an_uncurated_order_in_a_playlist_says_which_one_was_used(library, monkeypatch):
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -435,7 +399,7 @@ async def test_a_playlist_survives_a_season_number_that_is_not_a_number(library,
     library.docs[("tv", 10)]["seasons"][0]["episodes"] = [
         {"episode_number": "x", "title": "", "telegram": [{"id": "odd", "quality": "720p"}]}]
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -483,7 +447,7 @@ async def test_a_playlist_names_the_quality_and_sanitises_the_name(library, monk
     library.franchises["fr1"]["name"] = "Saga: Part/One?"
     library.franchises["fr1"]["members"][0]["title"] = "Series"
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -498,7 +462,7 @@ async def test_a_playlist_names_the_quality_and_sanitises_the_name(library, monk
 async def test_a_single_fallback_is_worded_in_the_singular(library, monkeypatch):
     library.franchises["fr1"]["members"] = [{"media_type": "movie", "tmdb_id": 20, "db_index": 1, "title": "Film"}]
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -510,7 +474,7 @@ async def test_a_title_with_no_file_at_all_is_left_out_of_the_playlist(library, 
     library.docs[("movie", 20)] = {"media_type": "movie", "tmdb_id": 20, "title": "Film",
                                    "db_index": 1, "visibility": "public", "telegram": []}
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)
@@ -529,7 +493,7 @@ async def test_a_stale_saved_order_explains_a_missing_title(library, monkeypatch
         {"kind": "title", "media_type": "tv", "tmdb_id": 77, "db_index": 1},
         {"kind": "title", "media_type": "movie", "tmdb_id": 20, "db_index": 1}]}}
 
-    async def contexts(token=None):
+    async def contexts():
         return ("tok", "http://base")
 
     monkeypatch.setattr(routes, "playlist_context", contexts)

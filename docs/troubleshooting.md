@@ -53,8 +53,8 @@ other program.
 ## The bot
 
 **The bot does not answer `/start`**
-Without the subscription system the bot only answers the owner. Check that
-`OWNER_ID` is your numeric user ID, not your user name, and restart.
+The bot answers only the owner. Check that `OWNER_ID` is your numeric user ID,
+not your user name, and restart.
 
 **A command is missing from the bot's menu**
 The menu is set at start-up. Restart the server, then reopen the chat.

@@ -43,8 +43,7 @@ bot (PyroFork) and a few background tasks.
 
 - Stremio addon with catalogs, search, metadata, streams and subtitles, plus
   collection files for Nuvio.
-- Web panel for the library, catalogs, access tokens, requests, settings and
-  maintenance tools.
+- Web panel for the library, catalogs, settings and maintenance tools.
 - Indexing of movies, series and anime, including absolute episode numbers,
   season packs, specials and OVAs, versioned releases (`v2`) and split files.
 - Quality-aware duplicate handling: optionally replace a file only when the
@@ -55,10 +54,8 @@ bot (PyroFork) and a few background tasks.
   for Jellyfin, Emby and Kodi.
 - `season2mpv.py`, which plays a whole season or a movie in mpv from the
   command line.
-- Optional subscription system with plans, approvals and per-token limits.
 - Optional extras: more bot tokens for parallel streaming, a Telegram user
-  session, users' own bots, an HTTP or MediaFlow proxy, Cloudflare Worker
-  streaming.
+  session, an HTTP or MediaFlow proxy, Cloudflare Worker streaming.
 - Bot commands for scanning a message range, cleaning dead links and finding
   missing episodes.
 
@@ -158,33 +155,26 @@ values: they are copied into the database once, and the Settings page is
 authoritative afterwards. [docs/configuration.md](docs/configuration.md) lists
 all of them.
 
-### Personal server (no tokens)
+### A server for one person
 
-By default the add-on URL carries an access token: that is how a shared
-server tells its users apart. For a server that only you use, set
+This is a private server: one owner, one Telegram channel, one add-on link.
+There are no access tokens, plans, subscriptions or content requests, and no
+per-user settings. What used to be shared installations is gone from the code
+and the panel.
 
-```ini
-PERSONAL="true"
-```
-
-and the tokens disappear from the setup:
-
-- the add-on URL becomes `https://your-host/stremio/me/manifest.json`, with no
-  token in it; the bot sends you that link on `/start`
-- `/stremio/me/...`, `/dl/me/...`, `/sub/me/...` and `/webdav/me/...` serve
-  the owner, without expiry or data limits
-- the Tokens, Plans and Requests pages are not served (404) and are gone from
-  the navigation
-- **Nuvio keeps working**: install the add-on with
-  `https://your-host/stremio/me/manifest.json` and the Nuvio collections
+- The add-on link is `https://your-host/stremio/me/manifest.json`. The bot
+  sends it to you on `/start`, and the Tools page shows it ready to copy into
+  Nuvio or Stremio.
+- `/stremio/me/...`, `/dl/me/...`, `/sub/me/...` and `/webdav/me/...` all serve
+  you, with no expiry and no data limits. Older links that carry a token keep
+  working: any token segment is treated as you.
+- **Nuvio keeps working**: the collections
   (`/stremio/me/nuvio-collection.json` and the section variants) are served
-  as before, with no token in them
+  with no token in them.
+- The panel is still behind its login, and the bot answers only you.
 
-Anything else — the panel login, catalogs, the library tools, WebDAV — works
-as before. **Anyone who can reach the port can watch in this mode**, so keep
-the server on your own network, or put it behind a VPN or a reverse proxy that
-asks for a login. Setting `PERSONAL="false"` brings the token behaviour back;
-the tokens already in the database are kept.
+**Anyone who can reach the port can watch**, so keep the server on your own
+network, or put it behind a VPN or a reverse proxy that asks for a login.
 
 ## Usage examples
 

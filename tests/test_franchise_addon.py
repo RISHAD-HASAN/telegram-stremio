@@ -4,7 +4,6 @@ series it is offered as, its episodes and its streams."""
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from Backend.config import Telegram
 from Backend.fastapi.main import app
 from Backend.fastapi.routes import stremio_routes
 from Backend.helper import franchise as fr
@@ -75,19 +74,12 @@ async def _library_details(imdb_id=None, kitsu_id=None, tmdb_id=None, media_type
 
 
 @pytest.fixture
-def personal_mode(monkeypatch):
-    monkeypatch.setattr(Telegram, "PERSONAL", True)
-    yield
-    monkeypatch.setattr(Telegram, "PERSONAL", False)
-
-
-@pytest.fixture
 async def client():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as made:
         yield made
 
 
-async def test_a_franchise_switched_on_lists_its_catalogs(library, personal_mode, client):
+async def test_a_franchise_switched_on_lists_its_catalogs(library, client):
     c = client
     manifest = (await c.get("/stremio/me/manifest.json")).json()
     ids = [(cat["type"], cat["id"]) for cat in manifest["catalogs"]]
@@ -100,7 +92,7 @@ async def test_a_franchise_switched_on_lists_its_catalogs(library, personal_mode
     assert genre["options"] == ["Monogatari"]
 
 
-async def test_a_franchise_switched_off_is_not_listed(library, personal_mode, monkeypatch, client):
+async def test_a_franchise_switched_off_is_not_listed(library, monkeypatch, client):
     off = dict(CATALOG, addon_visible=False)
 
     async def franchises():
@@ -112,7 +104,7 @@ async def test_a_franchise_switched_off_is_not_listed(library, personal_mode, mo
     assert "franchise" not in {cat["id"] for cat in manifest["catalogs"]}
 
 
-async def test_the_franchise_catalog_lists_the_franchise_once(library, personal_mode, client):
+async def test_the_franchise_catalog_lists_the_franchise_once(library, client):
     c = client
     response = await c.get("/stremio/me/catalog/series/franchise.json")
     metas = response.json()["metas"]
@@ -121,13 +113,13 @@ async def test_the_franchise_catalog_lists_the_franchise_once(library, personal_
     assert metas[0]["name"] == "Monogatari"
 
 
-async def test_the_movie_row_stays_empty_without_a_genre(library, personal_mode, client):
+async def test_the_movie_row_stays_empty_without_a_genre(library, client):
     c = client
     response = await c.get("/stremio/me/catalog/movie/franchise.json")
     assert response.json()["metas"] == []
 
 
-async def test_a_franchise_plays_as_one_series_in_watch_order(library, personal_mode, client, monkeypatch):
+async def test_a_franchise_plays_as_one_series_in_watch_order(library, client, monkeypatch):
     # the franchise series is built from the order, not from a converted TMDb record
     monkeypatch.setattr(stremio_routes.db, "get_document", _no_record)
     monkeypatch.setattr(stremio_routes.db, "get_media_details", _library_details)
@@ -139,7 +131,7 @@ async def test_a_franchise_plays_as_one_series_in_watch_order(library, personal_
     assert all(v["id"].startswith("tgfr:abc123:") for v in meta["videos"])
 
 
-async def test_an_episode_of_the_franchise_series_points_at_its_own_title(library, personal_mode, client):
+async def test_an_episode_of_the_franchise_series_points_at_its_own_title(library, client):
     """The stream answer is asked for the library title the episode comes from."""
     c = client
     meta = (await c.get("/stremio/me/meta/series/tgfr:abc123.json")).json()["meta"]
@@ -149,7 +141,7 @@ async def test_an_episode_of_the_franchise_series_points_at_its_own_title(librar
     assert target == ("tmdb:tv:10:1:1", "series")
 
 
-async def test_the_film_of_the_franchise_points_at_its_own_title(library, personal_mode, client):
+async def test_the_film_of_the_franchise_points_at_its_own_title(library, client):
     c = client
     meta = (await c.get("/stremio/me/meta/series/tgfr:abc123.json")).json()["meta"]
     film = [v for v in meta["videos"] if v["season"] == 2][0]
@@ -158,7 +150,7 @@ async def test_the_film_of_the_franchise_points_at_its_own_title(library, person
 
 
 @pytest.mark.parametrize("series_id", ["tgfr:abc123", "tgfr:abc123:1:1", "tgfr:abc123:2:1"])
-async def test_a_franchise_never_answers_with_an_error_page(library, personal_mode, series_id, client, monkeypatch):
+async def test_a_franchise_never_answers_with_an_error_page(library, series_id, client, monkeypatch):
     monkeypatch.setattr(stremio_routes.db, "get_document", _no_record)
     monkeypatch.setattr(stremio_routes.db, "get_media_details", _library_details)
     c = client
@@ -170,7 +162,7 @@ async def test_a_franchise_never_answers_with_an_error_page(library, personal_mo
     assert isinstance(response.json(), dict)
 
 
-async def test_a_franchise_that_does_not_exist_is_an_empty_answer_not_a_crash(library, personal_mode, client):
+async def test_a_franchise_that_does_not_exist_is_an_empty_answer_not_a_crash(library, client):
     c = client
     response = await c.get("/stremio/me/meta/series/tgfr:nosuch.json")
     # an unknown franchise is "no such title", never a wrong one or a crash
@@ -179,7 +171,7 @@ async def test_a_franchise_that_does_not_exist_is_an_empty_answer_not_a_crash(li
 
 
 @pytest.mark.parametrize("bad", ["tgfr", "tgfr:", "tt123", "kitsu:1", "tt123:1:1"])
-async def test_ids_that_only_look_like_franchise_ids_fall_through(library, personal_mode, client, bad, monkeypatch):
+async def test_ids_that_only_look_like_franchise_ids_fall_through(library, client, bad, monkeypatch):
     monkeypatch.setattr(stremio_routes.db, "get_document", _no_record)
     monkeypatch.setattr(stremio_routes.db, "get_media_details", _library_details)
     c = client
@@ -188,16 +180,17 @@ async def test_ids_that_only_look_like_franchise_ids_fall_through(library, perso
     assert not fr.parse_addon_id(bad)
 
 
-async def test_the_franchise_playlist_needs_no_token_on_a_personal_server(library, personal_mode):
-    from Backend.fastapi.main import require_playlist_access
+async def test_a_franchise_playlist_is_served_without_a_token(library, client):
+    """A playlist is as open as the add-on: no panel session is needed."""
+    response = await client.get("/api/media/playlist/franchise.m3u8?franchise_id=abc123&order=recommended")
+    assert response.status_code == 200
+    assert "EXTM3U" in response.text
 
-    assert await require_playlist_access(request=None, token=None) is True
 
-
-async def test_a_franchise_playlist_lists_the_titles_it_names(library, personal_mode):
+async def test_a_franchise_playlist_lists_the_titles_it_names(library):
     from Backend.fastapi.routes import franchise_routes
 
-    response = await franchise_routes.export_franchise_m3u_api("abc123", "recommended", None, None, None)
+    response = await franchise_routes.export_franchise_m3u_api("abc123", "recommended", None, None)
     text = response.body.decode() if hasattr(response, "body") else str(response)
     assert "EXTM3U" in text
     assert "Series 10" in text

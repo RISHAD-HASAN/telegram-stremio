@@ -48,10 +48,9 @@ because each free Atlas cluster has its own size limit.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `OWNER_ID` | none | Your numeric Telegram user ID. The maintenance commands of the bot answer only this user. Without it the server starts with a warning and nobody can use those commands. |
+| `OWNER_ID` | none | Your numeric Telegram user ID. The bot answers only this user, and the server treats them as the sole owner. Without it the server starts with a warning and the bot answers nobody. |
 | `PORT` | `8000` | Port of the web server |
 | `TIMEZONE` | `Asia/Kolkata` | IANA time zone name for log lines and bot messages, for example `Europe/Berlin`. An unknown name is reported in the log and the default is used. |
-| `PERSONAL` | `false` | Personal installation: no access tokens. The add-on URL is `/stremio/me/manifest.json`, `/dl/me/…` and `/webdav/me/…` serve the owner, and the Tokens, Plans and Requests pages answer 404. Anyone who can reach the port can watch, so pair it with a private network or an authenticating reverse proxy. Set it back to `false` to restore tokens; the ones in the database are kept. |
 
 ## First-start values
 
@@ -68,9 +67,6 @@ because each free Atlas cluster has its own size limit.
 | `HIDE_CATALOG` | `false` | Hide Catalog |
 | `UPSTREAM_REPO` | empty | Upstream Repo: update source |
 | `UPSTREAM_BRANCH` | empty | Upstream Branch |
-| `SUBSCRIPTION` | `false` | Enable Subscription System |
-| `SUBSCRIPTION_GROUP_ID` | `0` | Subscription Group ID |
-| `APPROVER_IDS` | empty | User IDs allowed to approve subscriptions |
 | `HTTP_Proxy_URL` | empty | HTTP Proxy URL |
 | `SHOW_ProxyAndNonProxyBoth` | `false` | Show Proxy & Non-Proxy Streams |
 | `WEBDAV_USER`, `WEBDAV_PASSWORD` | empty | WebDAV login; used as a fallback when none is set in Settings |
@@ -92,9 +88,7 @@ channel, which needs delete rights for the bot. A file that is not better is
 not indexed. Files in a different resolution are kept side by side. With
 Replace Mode off, all files are kept and *Duplicate Protection* skips exact
 duplicates. *Hide Catalog* removes the automatic catalogs from the addon.
-*Show Tokens, Plans and Requests* hides those three pages; it follows
-`PERSONAL` unless it is set explicitly, and it is the only way to bring them
-back on a personal server.
+
 
 **Admin Authentication.** Username, password and session secret of the web
 panel. The password is stored as a PBKDF2 hash.
@@ -117,17 +111,13 @@ SpatialPosters, Fanart.tv.
 **Stream Formatter.** How stream entries are named in the player, from a
 preset or your own name and description templates, with a live preview.
 
-**Subscription.** The subscription system, the group users must join, payment
-instructions and the approvers.
-
 **Telegram User Session.** Signs in a user account by phone number and login
 code. A user session is needed for Global Search and for `/missing find` and
 `/missing fill`, and can be chosen as the default streaming client.
 
 **Proxy Settings**, **Cloudflare Streaming**, **WebDAV**, **Databases**
 (extra storage databases), **Multi-Token Clients** (more bots that share the
-streaming load), **Helper Bots** (for users' own bots) and **Backup &
-Restore** (settings, catalogs, plans and tokens as a file).
+streaming load) and **Backup & Restore** (settings and catalogs as a file).
 
 The first card, **System & Maintenance**, shows database statistics and the
 log, and has the **Restart App** button.

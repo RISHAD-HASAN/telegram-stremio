@@ -61,8 +61,6 @@ def client(monkeypatch):
     monkeypatch.setattr(stream_routes, "_lookup_title", title)
     monkeypatch.setattr(stream_routes, "_prefetch_for", lambda index: (1, 1))
     monkeypatch.setattr(stream_routes, "record_stream_start", nothing)
-    monkeypatch.setattr(stream_routes, "track_usage", nothing)
-    monkeypatch.setattr(stream_routes.own_bots, "active", lambda token_data: False)
     app.dependency_overrides[resolve_token] = lambda: {"token": "sometoken", "name": "tester"}
     yield AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
     app.dependency_overrides.pop(resolve_token, None)

@@ -14,7 +14,7 @@ settings — are in [maintenance.md](maintenance.md).
 | Stremio add-on | `fastapi/routes/stremio_routes.py` | Manifest, catalog, meta, stream, subtitles |
 | Streaming | `fastapi/routes/stream_routes.py`, `helper/custom_dl.py` | Byte ranges from Telegram, chunk prefetch |
 | WebDAV | `fastapi/routes/webdav_routes.py`, `helper/webdav_fs.py` | Read-only view of the library |
-| Token rules | `fastapi/security/`, `helper/personal.py` | `resolve_token` is the one entry point |
+| The owner | `helper/personal.py` | `resolve_token` and `addon_token` are the one entry point |
 | Filename understanding | `helper/name_cleaning.py`, `helper/metadata/parse.py`, `helper/metadata/plan.py` | Clean, parse, then plan; no I/O |
 | Provider lookups | `helper/metadata/providers/`, `helper/metadata/resolvers.py` | TMDB, TVDB, Cinemeta, Kitsu, AniList, Jikan |
 | Library storage | `helper/database.py` | MongoDB; indexes are created on connect |
@@ -29,8 +29,8 @@ One Python process runs three things on one asyncio event loop:
   addon, stream endpoints, WebDAV),
 - one or more **PyroFork** Telegram clients (the main bot, optional extra
   bots, an optional user session),
-- **background tasks** (dead-link check, subscription expiry, keep-alive ping,
-  metadata and library sync).
+- **background tasks** (dead-link check, keep-alive ping, metadata and library
+  sync).
 
 MongoDB is the only persistent state, apart from the Telegram session files
 PyroFork writes next to the code.
@@ -89,7 +89,7 @@ Backend/
     routes/            api_routes (admin API logic), stremio_routes (addon),
                        stream_routes (/dl, /sub, /thumb), template_routes (pages),
                        webdav_routes, cf_routes (Cloudflare Worker callbacks)
-    security/          credentials.py (admin session), tokens.py (access tokens)
+    security/          credentials.py (admin session)
     templates/         Jinja pages of the web panel
     themes.py          colour themes
   helper/              everything else; see below
@@ -98,7 +98,7 @@ Backend/
   pyrofork/
     bot.py             client objects
     clients.py         extra bot clients and their load balancing
-    plugins/           message handlers: receiver, start, subscription, group_security
+    plugins/           message handlers: receiver, start
   tests/               quality checker tests
 tests/                 pytest suite
   manual/              standalone check scripts, not collected by pytest
@@ -136,25 +136,25 @@ sessions), `skip_channel.py`.
 
 ## How a stream is served
 
-`/dl/<token>/<id>/<name>` in `stream_routes.py` validates the token
-(`security/tokens.py`: existence, expiry, limits), decodes the id
+`/dl/<token>/<id>/<name>` in `stream_routes.py` resolves the viewer
+(`helper/personal.resolve_token`: always the owner), decodes the id
 (`helper/encrypt.py`) into a chat and message, picks the Telegram client with
 the lowest load and fewest recent failures (`select_best_client` in the same
 file) and streams the byte range through
-`ByteStreamer` in `helper/custom_dl.py`. Usage is recorded for the token's
-limits and statistics (`helper/utils.py`, `helper/analytics.py`).
+`ByteStreamer` in `helper/custom_dl.py`. Playback is recorded for the
+dashboard statistics (`helper/analytics.py`).
 
-Optional paths: a user's own bots (`helper/own_bots.py`), a Cloudflare Worker
-(`helper/cf_stream.py`, `cf_live.py`, `routes/cf_routes.py`), an HTTP or
-MediaFlow proxy (URL rewriting in `stremio_routes.py`).
+Optional paths: a Cloudflare Worker (`helper/cf_stream.py`, `cf_live.py`,
+`routes/cf_routes.py`), an HTTP or MediaFlow proxy (URL rewriting in
+`stremio_routes.py`).
 
 ## Database
 
 Every URI in `DATABASE` is opened with the database name `dbFyvio`.
 
 - **Tracking** (first URI): `settings` (one document, `_id: "app_settings"`),
-  `state` (which storage database is current), tokens, users, subscription
-  plans, requests, custom catalogs, analytics.
+  `state` (which storage database is current), the owner's user record, custom
+  catalogs, franchises, analytics.
 - **Storage** (second and later URIs): collections `movie` and `tv`. A TV
   document nests `seasons[].episodes[].telegram[]`; a movie has `telegram[]`.
   Each `telegram` entry is one file: quality label, encoded message

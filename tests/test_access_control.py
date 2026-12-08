@@ -1,18 +1,11 @@
 """Routes that hand out library data must ask who is calling."""
 
 import pytest
-from fastapi import HTTPException
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 
-from Backend.fastapi import main
-from Backend.fastapi.main import app, require_playlist_access
+from Backend.fastapi.main import app
 from Backend.fastapi.security.credentials import require_auth
-
-
-class FakeRequest:
-    def __init__(self, session):
-        self.session = session
 
 
 def dependency_names(route):
@@ -40,44 +33,6 @@ def routes_for(path):
     found = [r for r in all_routes() if r.path == path]
     assert found, path
     return found
-
-
-async def test_playlist_is_refused_without_session_or_token():
-    with pytest.raises(HTTPException) as error:
-        await require_playlist_access(FakeRequest({}), None)
-    assert error.value.status_code == 401
-
-
-async def test_playlist_is_given_to_a_signed_in_admin():
-    assert await require_playlist_access(FakeRequest({"authenticated": True, "sid": "abc"}), None) is True
-
-
-async def test_playlist_checks_the_token_it_is_given(monkeypatch):
-    seen = []
-
-    async def fake_verify(token):
-        seen.append(token)
-        if token != "good":
-            raise HTTPException(status_code=401, detail="Invalid or expired API token")
-        return {"token": token}
-
-    monkeypatch.setattr(main, "resolve_token", fake_verify)
-
-    assert await require_playlist_access(FakeRequest({}), "good") is True
-    with pytest.raises(HTTPException) as error:
-        await require_playlist_access(FakeRequest({}), "guess")
-    assert error.value.status_code == 401
-    assert seen == ["good", "guess"]
-
-
-@pytest.mark.parametrize("path", [
-    "/api/media/playlist/export.m3u8",
-    "/api/media/playlist/m3u",
-    "/media/playlist/m3u",
-])
-def test_playlist_routes_use_the_access_check(path):
-    for route in routes_for(path):
-        assert "require_playlist_access" in dependency_names(route)
 
 
 @pytest.mark.parametrize("path", ["/stream/stats", "/stream/stats/{stream_id}"])
@@ -108,13 +63,20 @@ async def test_open_in_app_rejects_anything_that_is_not_an_id(content_id):
 
 
 # Addresses that may answer a caller who has neither a session nor a valid token.
+# The add-on protocol is the library's own door: there is one user, and the
+# player carries no session cookie, so /stremio, /dl, /sub and /webdav answer
+# by design. Everything else must ask for a login.
+PUBLIC_PREFIXES = ("/stremio/", "/webdav/", "/dl/", "/sub/")
+
 PUBLIC_GET = {
     "/login",                                        # the sign-in form
     "/status",                                       # {"status": "ok", "version": ...}
     "/manifest.webmanifest", "/pwa-icon.svg", "/sw.js",
     "/open/{app_name}/{media_type}/{content_id}",    # hand-off page, no library data
-    "/request",                                      # public request form
-    "/api/request/search", "/api/request/popular",   # its two lookups
+    "/api/media/playlist/export.m3u8", "/api/media/playlist/m3u",
+    "/media/playlist/m3u",                           # a playlist is as open as the add-on
+    "/api/media/playlist/franchise.m3u8", "/api/media/playlist/franchise.m3u",
+    "/media/playlist/franchise.m3u",
     "/stremio/{token}/configure",                    # shows "Unknown" for a token it does not know
 }
 
@@ -129,8 +91,12 @@ async def test_nothing_else_answers_an_anonymous_caller():
     """A new route must either ask who is calling or be added to PUBLIC_GET on purpose."""
     from starlette.middleware.sessions import SessionMiddleware
 
-    paths = sorted({r.path for r in all_routes() if "GET" in r.methods} - PUBLIC_GET)
-    assert len(paths) > 60
+    paths = sorted(
+        r.path for r in all_routes()
+        if "GET" in r.methods and r.path not in PUBLIC_GET and not r.path.startswith(PUBLIC_PREFIXES)
+    )
+    # The panel still has a wide surface; a collapse here would be a bug
+    assert len(paths) > 40
     wrapped = SessionMiddleware(app, secret_key="k" * 32)
     transport = ASGITransport(app=wrapped, raise_app_exceptions=False)
     answered = []

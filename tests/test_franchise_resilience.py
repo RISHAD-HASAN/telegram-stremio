@@ -1,14 +1,12 @@
 """A franchise with a broken stored member must not take the add-on down.
 
-Found while testing the personal-mode build against the franchise code: a member
-without ``tmdb_id`` raised inside ``title_order``, which runs while the manifest
-is built, so ``/stremio/<token>/manifest.json`` answered 500 for every token.
+A member without ``tmdb_id`` raised inside ``title_order``, which runs while the
+manifest is built, so ``/stremio/<token>/manifest.json`` answered 500 for every
+token.
 """
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 
-from Backend.config import Telegram
 from Backend.fastapi.main import app
 from Backend.fastapi.routes import stremio_routes
 from Backend.helper import franchise as fr
@@ -47,14 +45,7 @@ def test_safe_ref_swallows_a_broken_entry():
     assert fr._safe_ref({}) is None
 
 
-@pytest.fixture
-def personal(monkeypatch):
-    monkeypatch.setattr(Telegram, "PERSONAL", True)
-    yield
-    monkeypatch.setattr(Telegram, "PERSONAL", False)
-
-
-async def test_the_manifest_still_answers_with_a_broken_franchise(personal, monkeypatch):
+async def test_the_manifest_still_answers_with_a_broken_franchise(monkeypatch):
     async def franchises():
         return [BROKEN, HEALTHY]
 

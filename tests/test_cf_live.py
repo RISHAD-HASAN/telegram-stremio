@@ -31,17 +31,9 @@ def clean_state(monkeypatch):
         async def log_stream_stats(self, entry):
             self.logged.append(entry)
 
-        async def get_api_token(self, token):
-            return {"name": f"user-{token}"} if token else None
-
     store = Store()
 
-    async def get_api_token(token):
-        return await store.get_api_token(token)
-
     monkeypatch.setattr(cf_live, "db", type("Db", (), {"log_stream_stats": staticmethod(store.log_stream_stats)}))
-    monkeypatch.setattr(cf_live.db, "get_api_token", staticmethod(get_api_token), raising=False)
-    monkeypatch.setattr(cf_live, "personal_mode", lambda: False)
     yield store
 
     # the module itself keeps the real dicts, so restore them for the next test
@@ -89,7 +81,7 @@ async def test_a_reported_stream_appears_on_the_dashboard(clean_state):
     assert entry["meta"]["source"] == "cloudflare"
     assert entry["meta"]["cf_member"] == "worker-1"
     assert entry["meta"]["title"] == "Title of episode.mkv"
-    assert entry["meta"]["user_name"] == "user-t1"
+    assert entry["meta"]["user_name"] == "Owner"
     assert cf_live.work_loads[0] == 1
 
 
@@ -150,17 +142,15 @@ async def test_a_local_stream_is_never_retired_by_a_worker_report(clean_state):
     assert "local-1" in cf_live.ACTIVE_STREAMS
 
 
-async def test_personal_mode_does_not_look_up_a_token(clean_state, monkeypatch):
-    monkeypatch.setattr(cf_live, "personal_mode", lambda: True)
+async def test_every_worker_stream_is_named_after_the_owner(clean_state):
+    """There is one viewer, so the dashboard names the owner without a lookup."""
     now = time.time()
-    await cf_live.apply_report("w", 0, 2, [report("a", token="abc", since=now * 1000, last=now * 1000)])
-    assert cf_live.ACTIVE_STREAMS["cf-a"]["meta"]["user_name"] == "Unknown"
-
-
-async def test_a_stream_without_a_token_is_not_looked_up(clean_state):
-    now = time.time()
-    await cf_live.apply_report("w", 0, 2, [report("a", token="", since=now * 1000, last=now * 1000)])
-    assert cf_live.ACTIVE_STREAMS["cf-a"]["meta"]["user_name"] == "Unknown"
+    await cf_live.apply_report("w", 0, 2, [
+        report("a", token="abc", since=now * 1000, last=now * 1000),
+        report("b", token="", since=now * 1000, last=now * 1000),
+    ])
+    assert cf_live.ACTIVE_STREAMS["cf-a"]["meta"]["user_name"] == "Owner"
+    assert cf_live.ACTIVE_STREAMS["cf-b"]["meta"]["user_name"] == "Owner"
 
 
 async def test_the_average_speed_of_a_bot_is_updated_when_a_stream_ends(clean_state):

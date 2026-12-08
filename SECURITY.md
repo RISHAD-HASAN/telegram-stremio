@@ -32,19 +32,18 @@ are best reported there as well.
 
 ## Running the server safely
 
-- **Personal mode** (`PERSONAL=true`) removes access tokens on purpose: every
-  add-on, stream and WebDAV URL then works for anyone who can reach the port.
-  Run it on a private network, or behind a reverse proxy or VPN that asks for
-  a login. Shared installations should leave it off.
+- **The add-on has no password of its own.** This is a one-person server: the
+  add-on, stream and WebDAV URLs (`/stremio/me/…`, `/dl/me/…`,
+  `/webdav/me/…`) work for anyone who can reach the port. Run it on a private
+  network, or behind a reverse proxy or VPN that asks for a login.
 
 - **Change the admin password** before the server is reachable by anyone
   else. The default is `admin` / `admin`. The log warns at every start while
   it is unchanged.
-- **Use HTTPS** when the server is on the internet. Access tokens are part of
-  every addon and stream URL, so anything that can read the traffic can use
-  them.
-- **Treat tokens like passwords.** Give each person their own token so that
-  one can be revoked. An exported M3U playlist contains a token.
+- **Use HTTPS** when the server is on the internet. The add-on URL is the
+  whole lock on the library, so anything that can read the traffic can watch.
+- **Treat a playlist like a password.** An exported M3U playlist carries
+  working stream links.
 - **Keep `config.env` private.** It holds the bot token and the database
   credentials. It is ignored by git; do not add it to an image you publish.
   The `*.session` files next to the code are Telegram logins and equally
@@ -62,9 +61,8 @@ are best reported there as well.
 ## What the server exposes without a login
 
 The sign-in form, `/status` (state and version), the web app manifest and
-icon, the hand-off page `/open/...`, the public request form with its two
-search lookups, and the install page of an access token. Everything else asks
-for an admin session or a valid token. The generated API pages
+icon, the hand-off page `/open/...`, and the add-on protocol under
+`/stremio/me/…`. Everything else asks for an admin session. The generated API pages
 (`/docs`, `/redoc`, `/openapi.json`) are switched off.
 
 The Docker image runs the server as root inside the container. Do not mount

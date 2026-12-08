@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 
 from Backend.config import Telegram
 from Backend.fastapi.routes import stream_routes as sr
-from Backend.fastapi.security.tokens import verify_token
+from Backend.helper.personal import resolve_token
 from Backend.helper.encrypt import decode_string
 from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.webdav_fs import VNode, fs, normalize_path
@@ -85,7 +85,7 @@ async def _require_webdav_auth(request: Request, token: str) -> dict:
             headers={"WWW-Authenticate": 'Basic realm="Telegram-Stremio WebDAV"'},
         )
     try:
-        token_data = await verify_token(token)
+        token_data = await resolve_token(token)
     except HTTPException as e:
         # Re-raise as 401 JSON-friendly (do not use admin login redirect)
         raise HTTPException(status_code=401, detail=f"Invalid API token for WebDAV: {e.detail}")

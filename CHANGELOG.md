@@ -1,13 +1,3 @@
-# Changelog
-
-Notable changes in this repository. Version numbers follow the project this
-code started from,
-[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio); a
-release here contains the release of that project with the same number plus
-the changes listed, so the two can be compared.
-
-## Unreleased
-
 Changes to the add-on for Stremio and Nuvio, after a comparison with the
 upstream add-on code, to Rescan Metadata, and a review of upstream and its
 451 forks for work published after 5.3.5.
@@ -77,6 +67,50 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
   "Franchises & Universes" gets a folder per franchise. Nothing is shown
   until a franchise is switched on.
 
+- `PERSONAL=true`: a personal installation without access tokens. The add-on
+  URL is `/stremio/me/manifest.json`, `/dl/me/…`, `/sub/me/…` and
+  `/webdav/me/…` serve the owner without expiry or data limits, the bot hands
+  the token-free link to the owner, and the Tokens, Plans and Requests pages
+  are not served (404) and leave the navigation. Tokens in the database are
+  kept, so switching back is lossless. New *Show Tokens, Plans and Requests*
+  switch on the Settings page (`hide_shared_pages`), which follows `PERSONAL`
+  unless set explicitly; it is the only way back to those pages on a personal
+  server. Every token-taking route now
+  depends on `helper/personal.resolve_token`, so the two modes cannot drift
+  apart; old installed links with a real token keep working.
+- Nuvio collections (`/{token}/nuvio-collection.json` and the section
+  variants) work unchanged on a personal server, and a catalog that holds only
+  owner-only titles is no longer dropped from them. The visibility rules of
+  the manifest, the catalog pages and the library queries now treat a personal
+  server as the owner: a title marked owner-only is listed and plays instead
+  of disappearing from the catalogue and from the add-on.
+- `tools/explain.py`: shows how a file name would be indexed — cleaned name,
+  title, season, episode, absolute number, quality, part number, or the reason
+  it would be skipped. Offline, no database or provider needed, so it answers
+  "why is this file not indexed?" directly.
+- Every response carries `X-Frame-Options: SAMEORIGIN`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+  strict-origin-when-cross-origin` and a restrictive `Permissions-Policy`. The
+  panel can no longer be framed by another site, and a served video cannot be
+  sniffed into another content type. Covered by
+  `tests/test_security_headers.py`.
+- `SECURITY.md` lists what the server already does about passwords, failed
+  logins, the admin routes and response headers.
+
+### Checks
+
+- The Docker image answers a `HEALTHCHECK` on `/status` every minute, so a
+  container whose server has wedged is restarted instead of serving errors.
+- `tests/test_junk_shapes.py` feeds the shapes a hand edit, an old document or a
+  foreign JSON answer produces (`None`, a string where a list belongs, a list
+  where an object belongs) into the readers of stored data and asserts they
+  never raise. It found the four bugs listed under Fixed.
+- `tests/test_range_reference.py` compares what a player receives from
+  `ByteStreamer` with plain `data[start:end + 1]` over every page shape: the
+  first and last page, a range inside one page, a range that starts or ends on
+  a boundary, one byte, the whole file. Three deliberately wrong cut
+  arithmetics were tried and each fails 9-14 of its cases.
+
 ### Changed
 
 - Catalog pages, the details page and the permission check no longer load
@@ -99,12 +133,30 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 - A failed AniList relations request is no longer remembered until the next
   restart; the next run asks again.
 
+- The test workflow also runs `ruff check .` (undefined names, unused imports,
+  syntax errors — the rules are set in `pyproject.toml`) and prints a coverage
+  report for Python 3.13. `pytest-cov`, `ruff` and `pip-audit` are pinned in
+  `requirements-dev.txt`, so CI installs the same tools a contributor does.
+- `pip-audit` is no longer pinned inside the workflow file; one pin in
+  `requirements-dev.txt` covers local use and CI.
+- The workflow can be started by hand (`workflow_dispatch`).
+- Four tests that call live metadata APIs are marked `network` and are skipped
+  by default, so `python -m pytest` passes without internet access instead of
+  failing with four errors. `pytest -m network` runs them.
+- The issue tracker uses issue forms (`bug_report.yml`,
+  `feature_request.yml`) with the fields that actually help: version,
+  installation, player, and the exact file name for indexing problems.
+- `CONTRIBUTING.md` documents the lint and coverage commands and lists places
+  to start; new `docs/maintenance.md` collects the recurring jobs
+  (dependencies, advisories, syncing the original project, releases) and the
+  repository settings that live outside the code.
+
 ### Removed
 
-- The repository holds only what is needed to install and run the server.
-  The test suite, the GitHub Actions and Dependabot configuration, the issue
-  and pull request templates, `CONTRIBUTING.md`, `docs/architecture.md`,
-  `requirements-dev.txt` and `bump-version.py` are no longer part of it.
+- The trim of `91207a2` is undone where it made the code hard to work on:
+  the test suite, the GitHub Actions and Dependabot configuration, the issue
+  and pull request templates, `CONTRIBUTING.md`, `docs/architecture.md` and
+  `requirements-dev.txt` are back.
 
 ### Fixed
 
@@ -138,6 +190,69 @@ upstream add-on code, to Rescan Metadata, and a review of upstream and its
 - Two usage reports at a change of day could reset each other's count. The
   rollover and the count are now one database update; a MongoDB older than
   4.2, which cannot do that, falls back to the separate steps.
+
+- A stream counted on a bot that had been stopped in the meantime ended on a
+  `KeyError`, because `work_loads[client_index] += 1` assumed the entry was
+  still there; a bot whose token is removed takes its entry with it. The count
+  and its release both go through `.get()` now, and the same fix covers the
+  stale-stream cleaner and the Cloudflare stream reports.
+- An entry in an AniList relation list that was not a relation (a `null`) ended
+  the whole watch-order scan with `AttributeError: 'NoneType' object has no
+  attribute 'get'`, and the franchises were never updated. Such entries are
+  skipped now (`tests/test_watch_order.py`).
+- A franchise playlist reported the number of items it wanted, not the number
+  it wrote: a title with no playable file was counted in `X-Franchise-Items`
+  although nothing of it reached the file. The header now counts the entries
+  the playlist really has.
+- A split upload whose stored part names no real message (`chat_id` or
+  `msg_id` that is not a number) broke the whole playlist export with
+  `ValueError`. That part is left out and logged, and the other parts are
+  written (`tests/test_m3u_playlist.py`).
+- A stored franchise whose `members` was not a list (a hand edit, an old
+  document) failed every read of it with `TypeError: 'bool' object is not
+  iterable`, and one member that was `null` raised the same `AttributeError`;
+  `orders`, `excluded` and a library entry read the same way had the same
+  hole. All of them now read through `stored_list()`/`stored_members()`
+  and skip what is not an object-in-a-list; found by shape-fuzzing
+  (`tests/test_junk_shapes.py`). The Franchises page read `members` on its own
+  and still raised on a `null` member or a `members` that is not a list, and
+  removing a title raised on an `orders` that is not an object; those three now
+  read stored data the same way (`tests/test_franchise_api.py`).
+- The add-on URL the server put into the manifest's reinstall field and the
+  configure page named no token on a shared server (`/stremio//manifest.json`,
+  a 404). It now names the token the page is for
+  (`tests/test_personal_mode.py`).
+- The watch-order scan's entry loop read every library document as an object,
+  so one broken document ended the scan. Such an entry is skipped now.
+- Playback analytics (`helper/analytics.py`) read `db.dbs["tracking"]` inside a
+  background task and raised `KeyError` when the database was still opening or
+  had no tracking database; the task's exception was then never read. A
+  missing collection now ends the presence update instead.
+- The playlist export assumed every stored part names a real message; a
+  non-numeric `chat_id` ended the export. Such a part is left out and logged.
+- A franchise holding a stored member without a `tmdb_id` raised inside
+  `title_order()`, which runs while the manifest is built: every
+  `/stremio/<token>/manifest.json` answered 500 and the add-on disappeared from
+  Stremio and Nuvio. Such members are skipped now, and so are saved-order
+  entries and excluded members that cannot name a library record
+  (`tests/test_franchise_resilience.py`).
+- `Backend/fastapi/main.py` called `verify_token` in `playlist_viewer` without
+  importing it in `91207a2` (found by `ruff check .`, an undefined name), and
+  `stremio_routes.py` no longer imported `verify_token` after every route moved
+  to `helper/personal.resolve_token`.
+- `tools/indexer.py` imported fourteen helpers it never used, and
+  `helper/watch_order.py` imported `asyncio` without using it (found by the
+  new lint step).
+- Two catalog ids (`mx_movie`, `mx_series`) were computed and discarded, and a
+  section banner was duplicated in `stremio_routes.py`; no behaviour change.
+- The inner `add()` closure of the stream route binds the loop variables it
+  reads instead of relying on the loop being finished (ruff B023); the same
+  binding now covers the episode `describe()` closure of the playlist export,
+  the Cloudflare stream name in the stream route and the scan worker's
+  semaphore, so `ruff check --select B023` is clean.
+- A catalog that cannot be listed, and a file name the stream label cannot
+  parse, are now logged with the reason instead of silently returning an empty
+  list or a plain label.
 
 ## 5.3.5
 

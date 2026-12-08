@@ -8,6 +8,7 @@ from Backend import db
 from Backend.helper.encrypt import encode_string
 from Backend.helper.nfo_generator import episode_nfo, movie_nfo, season_nfo, tvshow_nfo
 from Backend.helper.settings_manager import SettingsManager
+from Backend.helper.personal import addon_token, personal_mode
 from Backend.logger import LOGGER
 
 
@@ -26,6 +27,9 @@ async def _resolve_api_token(token: Optional[str] = None) -> str:
     """Ensure a valid API token is used for stream URLs."""
     if token and str(token).strip():
         return str(token).strip()
+    # Personal servers have no tokens: their links say "me"
+    if personal_mode():
+        return addon_token()
     try:
         tokens = await db.get_all_api_tokens()
         if tokens:

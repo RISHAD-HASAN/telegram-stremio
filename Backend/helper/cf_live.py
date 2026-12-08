@@ -4,6 +4,7 @@ from collections import deque
 
 from Backend import db
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS
+from Backend.helper.personal import personal_mode
 from Backend.pyrofork.bot import client_avg_mbps, work_loads
 
 MIB = 1024 * 1024
@@ -34,7 +35,8 @@ async def apply_report(member: str, client_index, dc, streams: list) -> None:
         entry = ACTIVE_STREAMS.get(sid)
         if entry is None:
             token = str(s.get("token") or "")
-            token_data = await db.get_api_token(token) if token else None
+            # Personal installations have no token documents; the name is cosmetic
+            token_data = await db.get_api_token(token) if token and not personal_mode() else None
             entry = {
                 "stream_id": sid,
                 "msg_id": s.get("msg"),

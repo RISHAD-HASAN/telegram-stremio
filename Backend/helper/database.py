@@ -15,6 +15,7 @@ from Backend.config import Telegram
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.modal import Episode, MovieSchema, QualityDetail, QualityPart, Season, TVShowSchema
 from Backend.helper.quality_checker import QualityChecker
+from Backend.helper.personal import addon_url as addon_url_for, personal_mode
 from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
@@ -523,7 +524,8 @@ class Database:
             "days_assigned": days,
             "token": token,
             "addon_url": (
-                f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None
+                addon_url_for(SettingsManager.current().base_url) if personal_mode()
+                else (f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None)
             ),
         }
 
@@ -551,7 +553,8 @@ class Database:
             "never_expires": True,
             "token": token,
             "addon_url": (
-                f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None
+                addon_url_for(SettingsManager.current().base_url) if personal_mode()
+                else (f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None)
             ),
         }
 

@@ -173,7 +173,7 @@ from Backend.fastapi.routes.template_routes import (
     tools_page,
 )
 from Backend.fastapi.security.credentials import require_auth
-from Backend.fastapi.security.tokens import verify_token
+from Backend.helper.personal import hide_shared_pages, personal_mode, resolve_token
 from Backend.pyrofork.bot import work_loads_summary
 
 templates = Jinja2Templates(directory="Backend/fastapi/templates")
@@ -215,6 +215,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 try:
     app.mount("/static", StaticFiles(directory="Backend/fastapi/static"), name="static")
@@ -406,10 +407,13 @@ async def delete_tv_season(tmdb_id: int, db_index: int, season: int, _: bool = D
     return await delete_tv_season_api(tmdb_id, db_index, season)
 
 # A playlist carries working stream links, so it is only given to a signed-in
-# admin or to the holder of a valid access token
+# admin, to the holder of a valid access token, or — on a personal server —
+# to the owner
 async def require_playlist_access(request: Request, token: str | None = Query(None)) -> bool:
+    if personal_mode():
+        return True
     if token:
-        await verify_token(token)
+        await resolve_token(token)
         return True
     return await require_auth(request)
 
@@ -433,7 +437,7 @@ async def export_media_m3u_playlist(
 # Who is asking for a playlist: the token record for a token, None for a signed-in admin.
 async def playlist_viewer(request: Request, token: str | None = Query(None)) -> dict | None:
     if token:
-        return await verify_token(token)
+        return await resolve_token(token)
     await require_auth(request)
     return None
 
@@ -599,115 +603,132 @@ async def get_user_activity(page: int = 1, per_page: int = 5, _: bool = Depends(
 async def clear_analytics(_: bool = Depends(require_auth)):
     return await clear_stream_analytics_api()
 
+# Tokens, plans and content requests belong to a shared installation. On a
+# personal server they are switched off: see helper/personal.py and PERSONAL in
+# config.env. The routes answer 404, as if they did not exist.
+async def require_shared(request: Request) -> bool:
+    if hide_shared_pages():
+        raise HTTPException(status_code=404, detail="Not found")
+    return await require_auth(request)
+
+
 @app.get("/admin/subscriptions", response_class=HTMLResponse)
-async def admin_subscriptions(request: Request, _: bool = Depends(require_auth)):
+async def admin_subscriptions(request: Request, _: bool = Depends(require_shared)):
     return await admin_subscriptions_page(request, _)
 
 @app.get("/api/admin/subscriptions/plans")
-async def get_subscription_plans(_: bool = Depends(require_auth)):
+async def get_subscription_plans(_: bool = Depends(require_shared)):
     return await get_subscription_plans_api()
 
 @app.post("/api/admin/subscriptions/plans")
-async def add_subscription_plan(payload: dict, _: bool = Depends(require_auth)):
+async def add_subscription_plan(payload: dict, _: bool = Depends(require_shared)):
     return await add_subscription_plan_api(payload)
 
 @app.put("/api/admin/subscriptions/plans/{plan_id}")
-async def update_subscription_plan(plan_id: str, payload: dict, _: bool = Depends(require_auth)):
+async def update_subscription_plan(plan_id: str, payload: dict, _: bool = Depends(require_shared)):
     return await update_subscription_plan_api(plan_id, payload)
 
 @app.delete("/api/admin/subscriptions/plans/{plan_id}")
-async def delete_subscription_plan(plan_id: str, _: bool = Depends(require_auth)):
+async def delete_subscription_plan(plan_id: str, _: bool = Depends(require_shared)):
     return await delete_subscription_plan_api(plan_id)
 
 @app.get("/api/admin/subscriptions/users")
-async def get_subscribers(_: bool = Depends(require_auth)):
+async def get_subscribers(_: bool = Depends(require_shared)):
     return await get_all_subscribers_api()
 
 @app.post("/api/admin/subscriptions/users/{user_id}/manage")
-async def manage_subscriber(user_id: int, payload: dict, _: bool = Depends(require_auth)):
+async def manage_subscriber(user_id: int, payload: dict, _: bool = Depends(require_shared)):
     return await manage_subscriber_api(user_id, payload)
 
 
 # Access management
 @app.get("/admin/access", response_class=HTMLResponse)
-async def admin_access(request: Request, _: bool = Depends(require_auth)):
+async def admin_access(request: Request, _: bool = Depends(require_shared)):
     return await admin_access_page(request, _)
 
 @app.get("/api/admin/access/tokens")
-async def get_access_tokens(_: bool = Depends(require_auth)):
+async def get_access_tokens(_: bool = Depends(require_shared)):
     return await get_all_tokens_api()
 
 @app.delete("/api/admin/access/tokens/{token}")
-async def delete_access_token(token: str, _: bool = Depends(require_auth)):
+async def delete_access_token(token: str, _: bool = Depends(require_shared)):
     return await revoke_token_api(token)
 
 @app.post("/api/admin/access/users/{user_id}/assign-plan")
-async def assign_access_plan(user_id: int, payload: dict, _: bool = Depends(require_auth)):
+async def assign_access_plan(user_id: int, payload: dict, _: bool = Depends(require_shared)):
     days = int(payload.get("days", 0))
     return await assign_plan_api(user_id, days)
 
 @app.patch("/api/admin/access/tokens/{token}/link-user")
-async def link_token_to_user(token: str, payload: dict, _: bool = Depends(require_auth)):
+async def link_token_to_user(token: str, payload: dict, _: bool = Depends(require_shared)):
     user_id = int(payload.get("user_id", 0))
     if not user_id:
         raise HTTPException(status_code=400, detail="user_id is required.")
     return await link_token_user_api(token, user_id)
 
 @app.patch("/api/admin/access/tokens/{token}/lifetime")
-async def set_token_lifetime(token: str, payload: dict, _: bool = Depends(require_auth)):
+async def set_token_lifetime(token: str, payload: dict, _: bool = Depends(require_shared)):
     return await set_token_lifetime_api(token, payload)
 
 @app.post("/api/admin/access/tokens/{token}/expiry")
-async def set_token_expiry(token: str, payload: dict, _: bool = Depends(require_auth)):
+async def set_token_expiry(token: str, payload: dict, _: bool = Depends(require_shared)):
     return await set_token_expiry_api(token, payload)
 
 @app.post("/api/admin/access/grant-lifetime")
-async def grant_lifetime(_: bool = Depends(require_auth)):
+async def grant_lifetime(_: bool = Depends(require_shared)):
     return await grant_lifetime_api()
 
 @app.get("/api/admin/subscriptions/preflight")
-async def subscription_preflight(_: bool = Depends(require_auth)):
+async def subscription_preflight(_: bool = Depends(require_shared)):
     return await subscription_preflight_api()
 
 @app.post("/api/admin/subscriptions/backfill-names")
-async def backfill_subscriber_names(_: bool = Depends(require_auth)):
+async def backfill_subscriber_names(_: bool = Depends(require_shared)):
     return await backfill_subscriber_names_api()
 
 
 # Public content request page (no auth)
 @app.get("/request", response_class=HTMLResponse)
 async def public_request(request: Request):
+    if hide_shared_pages():
+        raise HTTPException(status_code=404, detail="Not found")
     return await public_request_page(request)
 
 @app.get("/api/request/search")
 async def request_search(q: str = Query("")):
+    if hide_shared_pages():
+        raise HTTPException(status_code=404, detail="Not found")
     return await request_search_api(q)
 
 @app.get("/api/request/popular")
 async def request_popular():
+    if hide_shared_pages():
+        raise HTTPException(status_code=404, detail="Not found")
     return await request_popular_api()
 
 @app.post("/api/request/submit")
 async def request_submit(payload: dict, request: Request):
+    if hide_shared_pages():
+        raise HTTPException(status_code=404, detail="Not found")
     client_ip = request.client.host if request.client else None
     return await request_submit_api(payload, client_ip)
 
 
 # Admin content requests
 @app.get("/admin/requests", response_class=HTMLResponse)
-async def admin_requests(request: Request, _: bool = Depends(require_auth)):
+async def admin_requests(request: Request, _: bool = Depends(require_shared)):
     return await admin_requests_page(request, _)
 
 @app.get("/api/admin/requests")
-async def get_requests(_: bool = Depends(require_auth)):
+async def get_requests(_: bool = Depends(require_shared)):
     return await get_requests_api()
 
 @app.patch("/api/admin/requests/{request_id}")
-async def update_request(request_id: str, payload: dict, _: bool = Depends(require_auth)):
+async def update_request(request_id: str, payload: dict, _: bool = Depends(require_shared)):
     return await update_request_api(request_id, payload)
 
 @app.delete("/api/admin/requests/{request_id}")
-async def delete_request_route(request_id: str, _: bool = Depends(require_auth)):
+async def delete_request_route(request_id: str, _: bool = Depends(require_shared)):
     return await delete_request_api(request_id)
 
 @app.get("/api/system/speedtest")

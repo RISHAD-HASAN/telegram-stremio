@@ -14,7 +14,7 @@ What the tools write to the database:
 
 | Tool | Writes |
 | --- | --- |
-| `dump_all_filenames.py`, `diagnose_library.py`, `indexer_gap.py` | Nothing |
+| `explain.py`, `dump_all_filenames.py`, `diagnose_library.py`, `indexer_gap.py` | Nothing |
 | `indexer.py`, `repair_library.py`, `reindex_full_pipeline.py` | Nothing. Their `--apply` option is switched off, see [Repair](#repair). |
 | `nyaa_resolve.py`, `nyaa_repair.py` | With `--apply`: the quality label of existing streams. The affected documents are saved to `nyaa_fix_backup_<time>_<id>.json` before the first change. |
 
@@ -33,6 +33,20 @@ This writes `filenames_report.txt` (tab-separated, one stream per line) and
 
 Columns of the text file: media type, storage database, title, season and
 episode, quality label, size, split flag, file name.
+
+## Explain one file name
+
+```bash
+python tools/explain.py "Harbor Lights S02E03 720p WEB-DL.mkv"
+python tools/explain.py --file suspicious_names.txt --json explain.json
+```
+
+Prints the cleaned name and the routing plan — title, year, season, episode,
+absolute number, quality, part number, or the reason it would be skipped. It
+uses the server's own cleaning and planning code, so the answer is exactly
+what the indexer would do, and it needs no database, bot or provider. This is
+the first thing to try when a file was not indexed: paste its name and read
+the `cleaned name` line.
 
 ## Preview how names would be indexed
 

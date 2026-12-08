@@ -14,7 +14,28 @@ project this code started from,
 [weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio),
 are best reported there as well.
 
+## What the server protects against by itself
+
+- The web panel is behind a login; passwords are stored as PBKDF2-SHA256
+  (200 000 iterations) and a changed password invalidates open sessions.
+- Five wrong passwords from one address in 15 minutes answer with a wait page.
+- Session cookies are signed and `HttpOnly`; `/docs`, `/redoc` and the OpenAPI
+  file are not served, so the admin routes are not described publicly.
+- Every response carries `X-Frame-Options: SAMEORIGIN`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+  strict-origin-when-cross-origin` and a restrictive `Permissions-Policy`, so
+  the panel cannot be framed by another site and videos cannot be sniffed into
+  another content type.
+- Titles and caption text are stripped of HTML before they reach a template,
+  and the templates auto-escape; only the dashboard builds HTML from live data
+  in JavaScript, and it escapes each value it interpolates.
+
 ## Running the server safely
+
+- **Personal mode** (`PERSONAL=true`) removes access tokens on purpose: every
+  add-on, stream and WebDAV URL then works for anyone who can reach the port.
+  Run it on a private network, or behind a reverse proxy or VPN that asks for
+  a login. Shared installations should leave it off.
 
 - **Change the admin password** before the server is reachable by anyone
   else. The default is `admin` / `admin`. The log warns at every start while

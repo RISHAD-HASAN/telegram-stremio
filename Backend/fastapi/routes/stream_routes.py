@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 
 from Backend import db
 from Backend.fastapi.security.credentials import require_auth
-from Backend.fastapi.security.tokens import verify_token
+from Backend.helper.personal import resolve_token
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper import own_bots
 from Backend.helper.bounded import BoundedDict
@@ -304,7 +304,7 @@ _SUBTITLE_MIME = {
 
 # Serve a subtitle file fully in-memory (files are small)
 @router.get("/sub/{token}/{id}/{name}")
-async def subtitle_handler(token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
+async def subtitle_handler(token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
     try:
         decoded = await decode_string(id)
         chat_id = _normalize_chat_id(decoded['chat_id'])
@@ -335,7 +335,7 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
 # Entry point: decode the id and dispatch to the matching streamer
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")
-async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(verify_token)):
+async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
     decoded = await decode_string(id)
 
     if not decoded.get("global") and own_bots.active(token_data):

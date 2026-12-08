@@ -15,6 +15,9 @@ _DEFAULTS: Dict[str, Any] = {
     "hide_catalog": False,
     # Name of the library's catalog in Stremio and Nuvio. Empty: the built-in names.
     "catalog_name": "",
+    # None means "follow the installation mode": the token, plan and request
+    # pages are hidden on a personal server (PERSONAL=true) and shown otherwise.
+    "hide_shared_pages": None,
     "auth_channels": [],
     "tmdb_api": "",
     "tvdb_api": "",
@@ -137,6 +140,11 @@ class Settings:
     @property
     def catalog_name(self) -> str:
         return clean_catalog_name(self._d.get("catalog_name"))
+
+    def hide_shared_pages(self) -> bool | None:
+        """None follows the installation mode, see helper/personal.py."""
+        value = self._d.get("hide_shared_pages")
+        return None if value is None else bool(value)
 
     @property
     def subscription(self) -> bool:

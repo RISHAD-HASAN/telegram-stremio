@@ -17,8 +17,8 @@ from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
 from Backend.config import Telegram
 from Backend.helper.analytics import client_ip_from, record_client
-from Backend.fastapi.security.tokens import verify_token
 from Backend.helper import franchise as fr
+from Backend.helper.personal import PERSONAL_TOKEN, addon_url, personal_mode, resolve_token
 from Backend.helper import own_bots
 from Backend.helper.cf_stream import cf_enabled, cf_stream_url
 from Backend.helper.encrypt import encode_string
@@ -211,6 +211,10 @@ def _effective_visibility(catalog: dict, item: dict) -> tuple:
 
 # Whether a token may see content with the given visibility
 def _token_can_view(mode: str, allowed_tokens: list, token_data: Optional[dict] = None) -> bool:
+    # A personal server has one owner and no tokens: everything in the library is
+    # theirs, so owner-only titles are visible instead of hidden (#4)
+    if personal_mode():
+        return True
     if not token_data:
         return mode == "public"
     user_id = token_data.get("user_id")
@@ -230,6 +234,8 @@ def _token_can_view(mode: str, allowed_tokens: list, token_data: Optional[dict] 
 
 # Mongo filter that hides owner-only / restricted titles from a token
 def _visibility_query(token_data: Optional[dict] = None) -> dict:
+    if personal_mode():
+        return {}
     if not token_data:
         return {"$or": [
             {"visibility": {"$exists": False}},
@@ -513,7 +519,9 @@ def format_stream_details(filename: str, quality: str, size: str, is_split: bool
     size_emoji = "📦" if is_split else "💾"
     try:
         parsed = PTN.parse(filename)
-    except Exception:
+    except Exception as e:
+        # The file still plays; only the label is plainer
+        LOGGER.debug(f"[STREAM LABEL] {filename!r} not parsed: {e}")
         return (f"Telegram {quality}", f"📁 {filename}\n{size_emoji} {size}")
 
     codec_parts = []
@@ -581,6 +589,15 @@ def get_resolution_priority(stream_name: str) -> int:
         return 360
     return 1
 
+
+
+# Token document behind a route's {token}, or None when the request carries
+# none. In personal mode there is no stored token: the owner answers, with
+# empty per-token settings (quality filter, own bots, catalog order).
+async def _token_doc(token: str | None) -> Optional[dict]:
+    if token == PERSONAL_TOKEN and personal_mode():
+        return None
+    return await db.get_api_token(token)
 
 # Canonical quality label used by per-token quality filtering
 def stream_res_label(stream_name: str) -> str:
@@ -816,7 +833,7 @@ async def _franchise_target(id: str, token_data: Optional[dict], for_subtitles: 
 
 # Manifest describing the addon's catalogs/resources for this token
 @router.get("/{token}/manifest.json")
-async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
+async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
     if SettingsManager.current().hide_catalog:
         resources = ["stream", "subtitles"]
         catalogs = []
@@ -969,7 +986,7 @@ async def get_manifest(token: str, token_data: dict = Depends(verify_token)):
                 "key": "manifest_url",
                 "title": "Your Addon URL (copy to reinstall)",
                 "type": "text",
-                "default": f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json"
+                "default": addon_url(SettingsManager.current().base_url)
             }
         ]
     }
@@ -980,9 +997,13 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     
     if token_data is None and token:
         try:
-            token_data = await db.get_api_token(token)
+            token_data = await _token_doc(token)
         except Exception:
             token_data = None
+
+    # A personal server serves the owner, so every catalog is theirs: one that
+    # holds only owner-only titles still has to appear in the collection.
+    owns_everything = personal_mode()
 
     # Map catalog names to catalog IDs for this token, separated by media type
     catalog_movies_map = {}
@@ -1002,6 +1023,13 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
 
             has_movie = any(i.get("media_type") == "movie" for i in visible_items)
             has_series = any(i.get("media_type") == "tv" for i in visible_items)
+
+            if owns_everything:
+                # Fall back to the catalog's own items: with every title
+                # visible, this only matters for a catalog whose items the
+                # normal rules hide from a token.
+                has_movie = has_movie or any(i.get("media_type") == "movie" for i in raw_items)
+                has_series = has_series or any(i.get("media_type") == "tv" for i in raw_items)
 
             cid = f"custom_{catalog.get('_id')}"
             name = (catalog.get("name") or "").lower().strip()
@@ -1041,8 +1069,6 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     hbo_series = get_cat_id("hbo", "auto_hbo", "series", strict=True)
     hulu_movie = get_cat_id("hulu", "auto_hulu", "movie", strict=True)
     hulu_series = get_cat_id("hulu", "auto_hulu", "series", strict=True)
-    mx_movie = get_cat_id("mx", "auto_mx_player", "movie", strict=True)
-    mx_series = get_cat_id("mx", "auto_mx_player", "series", strict=True)
     sony_movie = get_cat_id("sony", "auto_sonyliv", "movie", strict=True)
     sony_series = get_cat_id("sony", "auto_sonyliv", "series", strict=True)
     zee5_movie = get_cat_id("zee", "auto_zee5", "movie", strict=True)
@@ -1060,9 +1086,6 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     latest_releases_movie = get_cat_id("latest releases", "auto_latest_releases", "movie", strict=True)
     latest_releases_series = get_cat_id("latest releases", "auto_latest_releases", "series", strict=True)
 
-    # =========================================================================
-    # 01 ✦ DISCOVER COLLECTION (TMDB Global Trends + Local Addon Fallback)
-    # =========================================================================
     K_IMG = "https://raw.githubusercontent.com/Kaoxt/The-Kollection/main/images"
     NUVIO_CDN = "https://cdn.jsdelivr.net/gh/weebzone/Telegram-Stremio@master/assets/nuvio"
 
@@ -1756,35 +1779,35 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
 
 # Dynamic Nuvio Collection JSON for this token
 @router.get("/{token}/nuvio-collection.json")
-async def get_nuvio_collection(token: str, token_data: dict = Depends(verify_token)):
+async def get_nuvio_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "full", token_data)
 
 
 @router.get("/{token}/nuvio-discover-collection.json")
-async def get_nuvio_discover_collection(token: str, token_data: dict = Depends(verify_token)):
+async def get_nuvio_discover_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "discover", token_data)
 
 
 @router.get("/{token}/nuvio-ott-collection.json")
-async def get_nuvio_ott_collection(token: str, token_data: dict = Depends(verify_token)):
+async def get_nuvio_ott_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "ott", token_data)
 
 
 @router.get("/{token}/nuvio-explore-collection.json")
 @router.get("/{token}/nuvio-franchises-collection.json")
-async def get_nuvio_franchises_collection(token: str, token_data: dict = Depends(verify_token)):
+async def get_nuvio_franchises_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "franchises", token_data)
 
 
 @router.get("/{token}/nuvio-spotlight-collection.json")
-async def get_nuvio_spotlight_collection(token: str, token_data: dict = Depends(verify_token)):
+async def get_nuvio_spotlight_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "spotlight", token_data)
 
 
 # Catalog listing (latest/popular/custom, with genre/search/skip)
 @router.get("/{token}/catalog/{media_type}/{id}/{extra:path}.json")
 @router.get("/{token}/catalog/{media_type}/{id}.json")
-async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(verify_token)):
+async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(resolve_token)):
     if SettingsManager.current().hide_catalog:
         raise HTTPException(status_code=404, detail="Catalog disabled")
 
@@ -1861,7 +1884,10 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
             else:
                 data = await db.sort_tv_shows(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter, projection=META_PROJECTION)
                 items = data.get("tv_shows", [])
-    except Exception:
+    except Exception as e:
+        # A catalog that cannot be built shows as empty instead of failing the
+        # add-on, but the log line is what makes the cause findable.
+        LOGGER.error(f"[CATALOG] {media_type}/{id} could not be listed: {e}")
         return {"metas": []}
 
     metas = [convert_to_stremio_meta(item) for item in items]
@@ -1871,7 +1897,7 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 
 
 @router.get("/{token}/meta/{media_type}/{id}.json")
-async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depends(verify_token)):
+async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depends(resolve_token)):
     if SettingsManager.current().hide_catalog:
         raise HTTPException(status_code=404, detail="Catalog disabled")
 
@@ -2001,14 +2027,13 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
 # Subtitles for a title/episode, sourced from subtitle files in the channels
 @router.get("/{token}/subtitles/{media_type}/{id}/{extra:path}.json")
 @router.get("/{token}/subtitles/{media_type}/{id}.json")
-async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(verify_token)):
+async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(resolve_token)):
     if fr.parse_addon_id(id):
         # An episode of a franchise series: use the subtitles of the title it comes from
         target = await _franchise_target(id, token_data, for_subtitles=True)
         if not target:
             return {"subtitles": []}
         id, media_type = target
-
     try:
         parts = id.split(":")
         imdb_id = parts[0]
@@ -2256,7 +2281,7 @@ async def get_streams(
     media_type: str,
     id: str,
     request: Request,
-    token_data: dict = Depends(verify_token)
+    token_data: dict = Depends(resolve_token)
 ):
     # Capture the real app/device from the addon-protocol UA (not the spoofed video UA)
     asyncio.create_task(record_client(
@@ -2391,7 +2416,12 @@ async def get_streams(
                     cf_url = cf_stream_url(token, quality.get('id'), "video.mkv") if cf_enabled() else None
                     cf_only = cf_url and SettingsManager.current().cf_stream_mode == "cloudflare"
 
-                def add(suffix, url, proxied=False):
+                # The loop variables are bound explicitly: without it every
+                # closure would read the last file of the loop (ruff B023).
+                def add(suffix, url, proxied=False, *, stream_name=stream_name, stream_title=stream_title,
+                        filename=filename, size_bytes=size_bytes, combined=combined,
+                        episode_start=episode_start, name_key=name_key, sort_name=sort_name,
+                        quality=quality, fmt_meta=fmt_meta):
                     name, title = stream_name, stream_title
                     custom = format_stream(
                         SettingsManager.current(), filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,
@@ -2488,10 +2518,10 @@ async def get_streams(
 # Configure/install landing page rendered as HTML for a token
 @router.get("/{token}/configure")
 async def configure_addon(token: str, request: Request):
-    manifest_url = f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json"
+    manifest_url = addon_url(SettingsManager.current().base_url)
     web_install_url = f"https://web.stremio.com/#/?addon_manifest={quote(manifest_url, safe='')}"
 
-    token_doc = await db.get_api_token(token)
+    token_doc = await _token_doc(token)
     user_name = "Unknown"
     expiry_str = "Never"
     status_color = "#ef4444"
@@ -2600,7 +2630,7 @@ async def _addon_catalogs_for_token(token_data: dict) -> list:
 # Read this token's addon config + catalog list (public, used by configure page)
 @router.get("/{token}/addon-config")
 async def get_addon_config(token: str):
-    doc = await db.get_api_token(token)
+    doc = await _token_doc(token)
     if not doc:
         raise HTTPException(status_code=404, detail="Invalid token")
     return {"config": doc.get("config") or {}, "catalogs": await _addon_catalogs_for_token(doc), "own_bots": own_bots.addon_view(doc)}
@@ -2609,7 +2639,7 @@ async def get_addon_config(token: str):
 # Persist this token's addon config (public, used by configure page)
 @router.post("/{token}/addon-config")
 async def save_addon_config(token: str, payload: dict):
-    doc = await db.get_api_token(token)
+    doc = await _token_doc(token)
     if not doc:
         raise HTTPException(status_code=404, detail="Invalid token")
     valid_q = {"480p", "720p", "1080p", "4K"}
@@ -2626,7 +2656,7 @@ async def save_addon_config(token: str, payload: dict):
 
 @router.post("/{token}/own-bots")
 async def save_own_bots(token: str, payload: dict):
-    doc = await db.get_api_token(token)
+    doc = await _token_doc(token)
     if not doc:
         raise HTTPException(status_code=404, detail="Invalid token")
     try:
@@ -2637,7 +2667,7 @@ async def save_own_bots(token: str, payload: dict):
 
 @router.delete("/{token}/own-bots")
 async def delete_own_bots(token: str):
-    doc = await db.get_api_token(token)
+    doc = await _token_doc(token)
     if not doc:
         raise HTTPException(status_code=404, detail="Invalid token")
     await own_bots.disable(doc)

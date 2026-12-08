@@ -30,6 +30,12 @@ class Telegram:
     PORT     = _int_env("PORT", 8000)
     OWNER_ID = _int_env("OWNER_ID")
 
+    # Personal installation: no access tokens and no sharing. Every route that
+    # used to take a token serves the owner instead, and the token, plan and
+    # request pages are not served. Turn it off to get the token behaviour back
+    # (the tokens in the database are kept either way).
+    PERSONAL = getenv("PERSONAL", "false").lower() == "true"
+
     # Read/Write via SettingsManager
     REPLACE_MODE                  = getenv("REPLACE_MODE", "false").lower() == "true"
     DUPLICATE_PROTECTION          = getenv("DUPLICATE_PROTECTION", "true").lower() == "true"

@@ -5,6 +5,7 @@ from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from Backend import db
 from Backend.config import Telegram
+from Backend.helper.personal import addon_url as personal_addon_url, personal_mode
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
 
@@ -18,6 +19,23 @@ async def send_start_message(client: Client, message: Message):
     try:
         user_id = (message.from_user.id if message.from_user else None) or (message.sender_chat.id if message.sender_chat else None) or message.chat.id
         base_url = SettingsManager.current().base_url
+
+        # Personal installation: the owner gets the token-free add-on link
+        if personal_mode():
+            if user_id != Telegram.OWNER_ID:
+                return
+            addon_url = personal_addon_url(base_url)
+            await message.reply_text(
+                '🎉 <b>Welcome to your Telegram Stremio library!</b>\n\n'
+                'This installation is personal: there is no token, this link is the library.\n\n'
+                '🎬 <b>Stremio Addon - Install Link:</b>\n'
+                f'<code>{addon_url}</code>\n\n'
+                'Tap the link above -> <b>Install</b> in Stremio to start watching.',
+                quote=True,
+                parse_mode=enums.ParseMode.HTML
+            )
+            return
+
         addon_url = f"{base_url}/stremio/manifest.json"
 
         # No subscription mode: owner-only, single personal token

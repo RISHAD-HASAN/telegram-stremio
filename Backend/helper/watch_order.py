@@ -13,7 +13,6 @@ that look alike. A franchise is named after an AniList id that belongs to it
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import defaultdict, deque
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple

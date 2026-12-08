@@ -66,6 +66,7 @@ from Backend.helper.session_auth import (
     submit_password,
 )
 from Backend.helper.settings_manager import SettingsManager, clean_catalog_name
+from Backend.helper.personal import addon_token, personal_mode
 from Backend.helper.split_files import strip_part_suffix
 from Backend.helper.subtitles import (
     list_languages,
@@ -1817,6 +1818,11 @@ async def update_settings_api(payload: dict) -> dict:
         del payload["session_secret"]
 
     # Type coercion and validation
+    # hide_shared_pages is tri-state: None follows the installation mode
+    if "hide_shared_pages" in payload:
+        value = payload["hide_shared_pages"]
+        payload["hide_shared_pages"] = None if value is None else bool(value)
+
     bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "subscription", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "jellyfin_auto_sync", "anilist_auto_sync"}
     for key in bool_keys:
         if key in payload:
@@ -2966,7 +2972,10 @@ async def _resolve_stream_parts(stream: dict) -> list:
 
 # The access token and the address every link of a playlist is built from
 async def playlist_context(token: Optional[str] = None) -> tuple:
-    if not token:
+    # Personal server: no token in the URL, "me" stands for the owner (#4)
+    if personal_mode():
+        token = addon_token()
+    elif not token:
         api_tokens = await db.get_all_api_tokens()
         token = api_tokens[0].get("token") if api_tokens else "default"
 

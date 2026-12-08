@@ -158,6 +158,34 @@ values: they are copied into the database once, and the Settings page is
 authoritative afterwards. [docs/configuration.md](docs/configuration.md) lists
 all of them.
 
+### Personal server (no tokens)
+
+By default the add-on URL carries an access token: that is how a shared
+server tells its users apart. For a server that only you use, set
+
+```ini
+PERSONAL="true"
+```
+
+and the tokens disappear from the setup:
+
+- the add-on URL becomes `https://your-host/stremio/me/manifest.json`, with no
+  token in it; the bot sends you that link on `/start`
+- `/stremio/me/...`, `/dl/me/...`, `/sub/me/...` and `/webdav/me/...` serve
+  the owner, without expiry or data limits
+- the Tokens, Plans and Requests pages are not served (404) and are gone from
+  the navigation
+- **Nuvio keeps working**: install the add-on with
+  `https://your-host/stremio/me/manifest.json` and the Nuvio collections
+  (`/stremio/me/nuvio-collection.json` and the section variants) are served
+  as before, with no token in them
+
+Anything else — the panel login, catalogs, the library tools, WebDAV — works
+as before. **Anyone who can reach the port can watch in this mode**, so keep
+the server on your own network, or put it behind a VPN or a reverse proxy that
+asks for a login. Setting `PERSONAL="false"` brings the token behaviour back;
+the tokens already in the database are kept.
+
 ## Usage examples
 
 Name files so the title and episode can be read from them:
@@ -213,7 +241,31 @@ bot command and the players.
 - [Usage](docs/usage.md)
 - [Library tools](docs/library-tools.md)
 - [Troubleshooting](docs/troubleshooting.md)
-- [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+- [Architecture](docs/architecture.md)
+- [Maintenance and releases](docs/maintenance.md)
+- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest                 # ~30 s; no MongoDB, no Telegram, no internet
+ruff check .                     # the lint step of CI
+```
+
+The suite covers file name parsing and matching, episode resolution, the
+Stremio and WebDAV routes, the access checks and the library tools. Coverage is
+around a third of the code; `python -m pytest --cov=Backend` prints which
+modules are untested. Every push and pull request runs the suite on Python
+3.11, 3.12 and 3.13 together with an advisory scan of the pinned
+dependencies.
+
+## Contributing
+
+Bug reports, file name samples from real batches and pull requests are
+welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists a few places to start and the
+rules that keep indexing behaviour predictable; [docs/maintenance.md](docs/maintenance.md)
+lists the recurring jobs for a maintainer.
 
 ## Credits and licence
 

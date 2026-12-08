@@ -35,10 +35,19 @@ def addon_token() -> str:
     return PERSONAL_TOKEN if personal_mode() else ""
 
 
-def addon_url(base_url: str) -> str:
-    """The manifest URL a player is given, without a trailing slash on base."""
+def addon_url(base_url: str, token: str = "") -> str:
+    """The manifest URL a player is given, without a trailing slash on base.
+
+    On a personal server the token segment is always ``me``. Otherwise it is the
+    token the caller names, or a bare manifest path when it names none (the
+    settings page has no single token to show).
+    """
     base = (base_url or "").rstrip("/")
-    return f"{base}/stremio/{addon_token()}/manifest.json"
+    if personal_mode():
+        return f"{base}/stremio/{addon_token()}/manifest.json"
+    if not token:
+        return f"{base}/stremio/manifest.json"
+    return f"{base}/stremio/{token}/manifest.json"
 
 
 def _owner_token_data() -> dict:

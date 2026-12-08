@@ -1778,6 +1778,10 @@ async def session_remove_api():
 async def get_settings_api() -> dict:
 
     data = SettingsManager.current().to_dict()
+    # None means "follow PERSONAL"; the Settings page shows one switch, not three states
+    if data.get("hide_shared_pages") is None:
+        from Backend.helper.personal import hide_shared_pages
+        data["hide_shared_pages"] = hide_shared_pages()
     data["admin_password_set"] = bool(data.get("admin_password"))
     data["admin_password"] = ""
     data["session_secret_set"] = bool(data.get("session_secret"))

@@ -990,11 +990,14 @@ def remove_member(franchise: Dict[str, Any], media_type: str, tmdb_id: int) -> b
     kept = [m for m in members if not isinstance(m, dict) or _safe_ref(m) != ref]
     removed = len(kept) != len(members)
     franchise["members"] = kept
-    excluded = franchise.setdefault("excluded", [])
+    excluded = franchise.get("excluded")
+    if not isinstance(excluded, list):
+        excluded = franchise["excluded"] = []
     # A broken entry stays as it is; it only has to stop the comparison from raising
-    if not any(_safe_ref(x) == ref for x in excluded):
+    if not any(_safe_ref(x) == ref for x in excluded if isinstance(x, dict)):
         excluded.append({"media_type": ref[0], "tmdb_id": ref[1]})
-    for saved in (franchise.get("orders") or {}).values():
+    orders = franchise.get("orders")
+    for saved in (orders.values() if isinstance(orders, dict) else []):
         if isinstance(saved, dict) and isinstance(saved.get("entries"), list):
             before = len(saved["entries"])
             saved["entries"] = [e for e in saved["entries"] if (e.get("media_type"), e.get("tmdb_id")) != ref]

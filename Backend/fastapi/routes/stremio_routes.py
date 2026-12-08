@@ -640,10 +640,13 @@ def _doc_ref(doc: dict) -> tuple:
 # Franchises shown in the add-on, each with the titles this token may see (in watch order)
 async def _addon_franchises(token_data: Optional[dict]) -> list:
     try:
-        stored = [f for f in await db.list_franchises() if f.get("addon_visible") and f.get("members")]
+        # A stored member list can hold a null or a non-object; the refs are read
+        # through the same safe reader as everywhere else
+        stored = [f for f in await db.list_franchises() if f.get("addon_visible") and fr.stored_members(f)]
         if not stored:
             return []
-        docs = await db.get_documents([m for f in stored for m in f["members"]], projection=META_PROJECTION)
+        refs = [m for f in stored for m in fr.stored_members(f)]
+        docs = await db.get_documents(refs, projection=META_PROJECTION)
     except Exception as e:
         LOGGER.warning(f"[FRANCHISE] could not list franchises for the add-on: {e}")
         return []
@@ -986,7 +989,7 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
                 "key": "manifest_url",
                 "title": "Your Addon URL (copy to reinstall)",
                 "type": "text",
-                "default": addon_url(SettingsManager.current().base_url)
+                "default": addon_url(SettingsManager.current().base_url, token)
             }
         ]
     }
@@ -2518,7 +2521,7 @@ async def get_streams(
 # Configure/install landing page rendered as HTML for a token
 @router.get("/{token}/configure")
 async def configure_addon(token: str, request: Request):
-    manifest_url = addon_url(SettingsManager.current().base_url)
+    manifest_url = addon_url(SettingsManager.current().base_url, token)
     web_install_url = f"https://web.stremio.com/#/?addon_manifest={quote(manifest_url, safe='')}"
 
     token_doc = await _token_doc(token)

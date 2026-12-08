@@ -33,10 +33,16 @@ def test_the_addon_url_has_no_token(personal_mode_on):
     assert personal.addon_url("https://box.example:8000/") == "https://box.example:8000/stremio/me/manifest.json"
 
 
-def test_without_the_mode_the_url_falls_back_to_a_bare_manifest_path(monkeypatch):
+def test_without_the_mode_the_url_carries_the_token_it_is_given(monkeypatch):
+    """A shared server has tokens: the add-on URL must name the one it is for.
+
+    A bare `/stremio//manifest.json` (no token) is a 404, so this is the link a
+    player is handed and the one the configure page shows.
+    """
     monkeypatch.setattr(Telegram, "PERSONAL", False)
     assert personal.addon_token() == ""
-    assert personal.addon_url("https://box.example") == "https://box.example/stremio//manifest.json"
+    assert personal.addon_url("https://box.example", "abc123") == "https://box.example/stremio/abc123/manifest.json"
+    assert personal.addon_url("https://box.example/") == "https://box.example/stremio/manifest.json"
 
 
 async def test_every_token_resolves_to_the_owner(personal_mode_on):
@@ -200,3 +206,22 @@ async def test_an_owner_only_catalog_is_not_dropped_on_a_personal_server(persona
     collections = await stremio_routes.build_nuvio_collection_data("me", "full", None)
     text = str(collections)
     assert "custom_abc123" in text
+
+
+def test_the_owner_sees_owner_only_titles_without_a_token(personal_mode_on):
+    """Visibility is decided for the owner, so owner-only titles are not lost."""
+    from Backend.fastapi.routes import stremio_routes
+
+    assert stremio_routes._token_can_view("owner", [], None) is True
+    assert stremio_routes._token_can_view("tokens", ["another-token"], None) is True
+    # No query filter, so the library and the catalog pages list them too
+    assert stremio_routes._visibility_query(None) == {}
+
+
+def test_without_the_mode_owner_only_titles_stay_hidden(monkeypatch):
+    from Backend.config import Telegram
+    from Backend.fastapi.routes import stremio_routes
+
+    monkeypatch.setattr(Telegram, "PERSONAL", False)
+    assert stremio_routes._token_can_view("owner", [], None) is False
+    assert stremio_routes._visibility_query(None) != {}

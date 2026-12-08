@@ -543,3 +543,56 @@ def test_a_playlist_url_carries_the_order_and_quality():
     assert "order=custom" in url
     assert "quality=4K" in url
     assert routes.playlist_url("fr1") == routes.playlist_url("fr1", "", "")
+
+
+# --------------------------------------------------------------------------
+# Stored documents whose shape is wrong
+# --------------------------------------------------------------------------
+
+def broken(members, **extra):
+    """A franchise as an old document or a hand edit can leave it."""
+    return stored(identifier="fr9", name="Broken", members=members, **extra)
+
+
+@pytest.fixture
+def broken_library(monkeypatch):
+    database = FakeDb(
+        [broken([None, {"media_type": "tv", "tmdb_id": 10}, {"media_type": "tv"}])],
+        {("tv", 10): series()},
+    )
+    monkeypatch.setattr(routes, "db", database)
+    return database
+
+
+async def test_a_null_member_does_not_break_the_list(broken_library):
+    """It used to raise AttributeError on `m.get('title')`, so the page was empty."""
+    result = await routes.list_franchises_api()
+    assert [f["titles"] for f in result["franchises"]] == [2]
+
+
+async def test_a_null_member_does_not_break_the_detail_page(broken_library):
+    result = await routes.get_franchise_api("fr9")
+    assert [t["title"] for t in result["titles"]] == ["Series"]
+
+
+async def test_a_saved_order_ignores_a_member_without_ids(broken_library):
+    """A member that names no library record is not "not in the library"."""
+    result = await routes.preview_franchise_order_api(
+        "fr9", {"entries": [{"kind": "title", "media_type": "tv", "tmdb_id": 10}]}
+    )
+    assert result["count"] == 2  # the two episodes of the series
+    assert result["problems"] == []
+
+
+async def test_a_member_can_be_removed_from_a_franchise_with_bad_orders(monkeypatch):
+    """`orders` that is not an object used to raise on `.values()`."""
+    database = FakeDb(
+        [broken([{"media_type": "tv", "tmdb_id": 10}], orders=[{"custom": {}}], excluded="nope")],
+        {("tv", 10): series()},
+    )
+    monkeypatch.setattr(routes, "db", database)
+    result = await routes.remove_franchise_member_api("fr9", "tv", 10)
+    assert result["titles"] == []
+    saved = database.saved[-1]
+    assert saved["members"] == []
+    assert saved["excluded"] == [{"media_type": "tv", "tmdb_id": 10}]

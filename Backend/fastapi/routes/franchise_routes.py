@@ -55,7 +55,9 @@ def _curated(franchise: Dict[str, Any]) -> List[str]:
 
 
 def _summary(franchise: Dict[str, Any]) -> Dict[str, Any]:
-    members = franchise.get("members") or []
+    # Stored data: a member list that is not a list, or holds a null, must not
+    # break the list, the search or the manifest that all build on this summary
+    members = fr.stored_members(franchise)
     return {
         "id": franchise["_id"],
         "name": franchise.get("name") or "",
@@ -68,7 +70,7 @@ def _summary(franchise: Dict[str, Any]) -> Dict[str, Any]:
         "titles": len(members),
         "series": sum(1 for m in members if m.get("media_type") == "tv"),
         "movies": sum(1 for m in members if m.get("media_type") == "movie"),
-        "not_in_library": len(franchise.get("missing") or []),
+        "not_in_library": len(fr.stored_list(franchise.get("missing"))),
         "has_cycle": bool(franchise.get("has_cycle")),
         "synced_at": _iso(franchise.get("synced_at")),
         "updated_at": _iso(franchise.get("updated_at")),
@@ -121,7 +123,7 @@ def _title_payload(member: Dict[str, Any], doc: Optional[dict]) -> Dict[str, Any
 
 
 async def _detail(franchise: Dict[str, Any], order: Optional[str] = None) -> Dict[str, Any]:
-    members = franchise.get("members") or []
+    members = fr.stored_members(franchise)
     docs = await fr.load_docs(db, fr.franchise_refs(franchise))
     try:
         resolved = fr.resolve_order(franchise, order, docs)
@@ -130,10 +132,16 @@ async def _detail(franchise: Dict[str, Any], order: Optional[str] = None) -> Dic
 
     qualities = sorted({q for item in resolved["items"] for q in item["qualities"] if q})
     summary = _summary(franchise)
+    # A member that names no library record has no page to render; the rest do
+    titles = [
+        _title_payload(m, docs.get(ref))
+        for m in members
+        if (ref := fr._safe_ref(m)) is not None
+    ]
     return {
         "franchise": summary,
-        "titles": [_title_payload(m, docs.get(fr.ref_of(m))) for m in members],
-        "missing": franchise.get("missing") or [],
+        "titles": titles,
+        "missing": fr.stored_list(franchise.get("missing")),
         "order": _order_payload(resolved),
         "qualities": qualities,
         "playlist_url": playlist_url(summary["id"], resolved["order"]),
@@ -148,7 +156,7 @@ async def list_franchises_api(query: str = "") -> dict:
     found = []
     for franchise in await db.list_franchises():
         if wanted:
-            haystack = [franchise.get("name") or ""] + [m.get("title") or "" for m in franchise.get("members") or []]
+            haystack = [franchise.get("name") or ""] + [m.get("title") or "" for m in fr.stored_members(franchise)]
             if not any(wanted in text.lower() for text in haystack):
                 continue
         found.append(_summary(franchise))
@@ -176,7 +184,7 @@ async def preview_franchise_order_api(franchise_id: str, payload: dict) -> dict:
     except FranchiseError as e:
         raise _bad_request(e)
     docs = await fr.load_docs(db, entries)
-    names = {fr.ref_of(m): m.get("title") or "" for m in franchise.get("members") or []}
+    names = {ref: m.get("title") or "" for m in fr.stored_members(franchise) if (ref := fr._safe_ref(m)) is not None}
     items, problems = fr.expand_entries(entries, docs, names)
     return {"entries": entries, "items": [fr.public_item(i) for i in items], "problems": problems, "count": len(items)}
 
@@ -227,7 +235,7 @@ async def save_franchise_order_api(franchise_id: str, order_type: str, payload: 
         entries = fr.normalize_entries((payload or {}).get("entries"))
         docs = await fr.load_docs(db, entries)
         unknown = [e for e in entries if not docs.get((e["media_type"], e["tmdb_id"]))]
-        known = {fr.ref_of(m) for m in franchise.get("members") or []}
+        known = {ref for m in fr.stored_members(franchise) if (ref := fr._safe_ref(m)) is not None}
         unknown = [e for e in unknown if (e["media_type"], e["tmdb_id"]) not in known]
         if unknown:
             raise FranchiseError(f"{fr.describe_entry(unknown[0])} is not in the library.")
@@ -285,7 +293,7 @@ async def detect_franchises_api(payload: Optional[dict] = None) -> dict:
     options: Dict[str, Any] = {"refresh_all": bool(payload.get("refresh"))}
     if payload.get("franchise_id"):
         franchise = await _require_franchise(payload["franchise_id"])
-        options = {"refresh_ids": [int(i) for i in franchise.get("anilist_ids") or [] if str(i).isdigit()]}
+        options = {"refresh_ids": [int(i) for i in fr.stored_list(franchise.get("anilist_ids")) if str(i).isdigit()]}
     started = fr.start_detection(db, **options)
     return {
         "started": started,

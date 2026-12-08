@@ -169,3 +169,29 @@ def test_a_settings_object_that_cannot_be_read_falls_back_to_the_mode(monkeypatc
     monkeypatch.setattr(SettingsManager, "current", classmethod(lambda cls: broken()))
     monkeypatch.setattr(personal, "personal_mode", lambda: True)
     assert personal.hide_shared_pages() is True
+
+
+def test_the_settings_page_can_switch_the_pages_back_on(monkeypatch):
+    """Without this switch, a personal server could never show the pages again."""
+    from Backend.fastapi.routes import api_routes
+
+    template = (__import__("pathlib").Path(__file__).resolve().parents[1]
+                / "Backend" / "fastapi" / "templates" / "settings.html").read_text(encoding="utf-8")
+    assert 'id="show_shared_pages"' in template
+    # saved as the explicit value, so choosing the same state as the mode still sticks
+    assert "hide_shared_pages:             !document.getElementById('show_shared_pages').checked" in template
+
+    sent = {}
+
+    class FakeSettings:
+        def to_dict(self):
+            sent.update({"hide_shared_pages": None, "admin_password": "", "session_secret": ""})
+            return sent
+
+    monkeypatch.setattr(api_routes.SettingsManager, "current", classmethod(lambda cls: FakeSettings()))
+    monkeypatch.setattr(personal, "hide_shared_pages", lambda: True)
+    import asyncio
+
+    settings = asyncio.run(api_routes.get_settings_api())["settings"]
+    # None is resolved before it reaches the page: the switch shows one state
+    assert settings["hide_shared_pages"] is True

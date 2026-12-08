@@ -779,13 +779,6 @@
                        placeholder="C:\JellyfinLibrary or D:\Media\Telegram" value="./jellyfin_library">
                 <span class="hint block mt-1">Directory where <code>Movies/</code> and <code>TV-Shows/</code> are synced.</span>
             </div>
-            <div>
-                <label class="block text-xs font-semibold mb-1" style="color:var(--text-sec)">Stremio / Jellyfin API Token</label>
-                <select id="jf-token-select" class="field-input w-full">
-                    <option value="">Loading tokens...</option>
-                </select>
-                <span class="hint block mt-1">Token used to authorize video chunk streaming.</span>
-            </div>
         </div>
 
         <div class="flex items-center gap-6 flex-wrap mb-4">
@@ -2263,28 +2256,10 @@ function clearGapReport() {
 }
 
 /* ─────────────── Jellyfin & AniList Automated Sync Tool ─────────────── */
-async function loadJellyfinTokens() {
-    const sel = document.getElementById('jf-token-select');
-    if (!sel) return;
-    try {
-        const res = await fetch('/api/admin/access/tokens');
-        if (res.ok) {
-            const data = await res.json();
-            const tokens = data.tokens || [];
-            if (tokens.length > 0) {
-                sel.innerHTML = tokens.map(t => `<option value="${escapeHtmlAttr(t.token)}">${escapeHtml(t.name || 'Default')} (${t.token.slice(0, 8)}...)</option>`).join('');
-                return;
-            }
-        }
-    } catch (_) {}
-    sel.innerHTML = '<option value="">Default Token</option>';
-}
-
 async function startSyncAllServer() {
     const btn = document.getElementById('sync-all-btn');
     const pill = document.getElementById('jf-status-pill');
     const targetDir = document.getElementById('jf-target-dir').value.trim() || './jellyfin_library';
-    const token = document.getElementById('jf-token-select').value;
     const syncAnilist = document.getElementById('sync-anilist-check') ? document.getElementById('sync-anilist-check').checked : true;
     const syncJellyfin = document.getElementById('sync-jellyfin-check') ? document.getElementById('sync-jellyfin-check').checked : true;
     const statsBox = document.getElementById('jf-stats-box');
@@ -2299,7 +2274,6 @@ async function startSyncAllServer() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 target_dir: targetDir,
-                token: token,
                 sync_anilist: syncAnilist,
                 sync_jellyfin: syncJellyfin
             })
@@ -2342,7 +2316,6 @@ async function startJellyfinSync() {
     const btn = document.getElementById('jf-sync-btn');
     const pill = document.getElementById('jf-status-pill');
     const targetDir = document.getElementById('jf-target-dir').value.trim() || './jellyfin_library';
-    const token = document.getElementById('jf-token-select').value;
     const includeNfos = document.getElementById('jf-include-nfos').checked;
     const statsBox = document.getElementById('jf-stats-box');
 
@@ -2356,7 +2329,6 @@ async function startJellyfinSync() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 target_dir: targetDir,
-                token: token,
                 include_nfos: includeNfos
             })
         });
@@ -2382,18 +2354,14 @@ async function startJellyfinSync() {
 }
 
 function downloadJellyfinZip() {
-    const token = document.getElementById('jf-token-select').value;
     const includeNfos = document.getElementById('jf-include-nfos').checked;
-    const url = `/api/tools/jellyfin/download?token=${encodeURIComponent(token)}&include_nfos=${includeNfos}`;
+    const url = `/api/tools/jellyfin/download?include_nfos=${includeNfos}`;
     window.location.href = url;
 }
 
 /* ─────────────── Nuvio & Stremio Integration ─────────────── */
 function getActiveManifestUrl() {
-    const sel = document.getElementById('jf-token-select');
-    const token = (sel && sel.value) ? sel.value : 'default';
-    const origin = window.location.origin;
-    return `${origin}/stremio/${token}/manifest.json`;
+    return `${window.location.origin}/stremio/{{ owner_token }}/manifest.json`;
 }
 
 function copyNuvioManifest() {
@@ -2446,7 +2414,6 @@ function escapeHtmlAttr(str) {
 });
 loadManualSession();
 loadChannels();
-loadJellyfinTokens();
 loadGapChannels();
 pollScan().then(() => {
     const pill = document.getElementById('scan-status-pill');

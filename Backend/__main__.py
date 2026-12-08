@@ -11,9 +11,7 @@ from Backend import __version__, db
 from Backend.config import Telegram, config_problems, database_problems
 from Backend.fastapi import server
 from Backend.fastapi.main import app
-from Backend.helper import subscription_task_manager
 from Backend.helper.link_checker import DeadLinkChecker
-from Backend.helper.own_bots import reload_helpers, running_clients, sweep_copies, warm_pools
 from Backend.helper.passwords import verify_password
 from Backend.helper.pinger import ping
 from Backend.helper.pyro import restart_notification, setup_bot_commands
@@ -99,9 +97,6 @@ async def start_services():
         await initialize_clients()
         from Backend.fastapi.routes.stream_routes import warm_streamers
         warm_streamers()
-        LOGGER.info(f"Helper bots: {await reload_helpers()} active")
-        loop.create_task(sweep_copies())
-        loop.create_task(warm_pools())
         await asyncio.sleep(2)
 
         await setup_bot_commands(StreamBot)
@@ -115,7 +110,6 @@ async def start_services():
         link_checker_task = DeadLinkChecker(db, app, check_interval_hours=24)
         loop.create_task(link_checker_task.start())
 
-        await subscription_task_manager.sync(StreamBot)
 
         LOGGER.info("Telegram Stremio Started Successfully!")
         await idle()
@@ -126,7 +120,7 @@ async def start_services():
 # Every Telegram client that is connected, each one once
 def _connected_clients() -> list:
     found = {}
-    for client in [StreamBot, botmod.Userbot, *botmod.multi_clients.values(), *running_clients()]:
+    for client in [StreamBot, botmod.Userbot, *botmod.multi_clients.values()]:
         if client is not None and getattr(client, "is_connected", False):
             found[id(client)] = client
     return list(found.values())

@@ -97,11 +97,10 @@
       <!-- Playlist -->
       <div class="flex flex-wrap items-center gap-2">
         <select id="pl-quality" class="field fr-select" aria-label="Quality" onchange="updatePlaylistLinks()"></select>
-        <select id="pl-token" class="field fr-select" aria-label="Token the playlist streams with" onchange="updatePlaylistLinks()"></select>
         <a id="pl-download" class="btn-primary fr-btn" href="#" download><i class="fa-solid fa-file-arrow-down"></i> Download M3U</a>
         <button type="button" class="btn-ghost fr-btn" onclick="copyPlaylistLink()"><i class="fa-solid fa-link"></i> Copy link</button>
       </div>
-      <p class="muted text-xs">The playlist plays the whole franchise in this order in MPV, VLC or any player that opens M3U. Choose a token to get a link that also opens outside this browser (for example straight in MPV); the files then stream with that token.</p>
+      <p class="muted text-xs">The playlist plays the whole franchise in this order in MPV, VLC or any player that opens M3U. Download it, or copy the link straight into your player.</p>
 
       <div id="order-problems" class="space-y-1"></div>
 
@@ -167,7 +166,6 @@ let detail = null;          // payload of GET /api/franchises/{id}
 let orderType = '';         // tab shown
 let entries = [];           // entries being edited
 let savedEntries = '';      // JSON of the entries as loaded
-let tokens = [];
 let previewTimer = null;
 let detectTimer = null;
 let searchTimer = null;
@@ -676,41 +674,27 @@ function fillPlaylistControls() {
   quality.innerHTML = '<option value="">Best available quality</option>' +
     (detail.qualities || []).map(q => `<option value="${escapeHtml(q)}">${escapeHtml(q)}</option>`).join('');
   if ([...quality.options].some(o => o.value === keep)) quality.value = keep;
-  const token = document.getElementById('pl-token');
-  const keepToken = token.value;
-  token.innerHTML = '<option value="">Token: automatic</option>' +
-    tokens.map(t => `<option value="${escapeHtml(t.token)}">Token: ${escapeHtml(t.name || t.token.slice(0, 8))}</option>`).join('');
-  if ([...token.options].some(o => o.value === keepToken)) token.value = keepToken;
   updatePlaylistLinks();
 }
 
-function playlistLink(withToken) {
+function playlistLink() {
   const params = new URLSearchParams({ franchise_id: detail.franchise.id, order: orderType });
   const quality = document.getElementById('pl-quality').value;
   if (quality) params.set('quality', quality);
-  const token = document.getElementById('pl-token').value;
-  if (withToken && token) params.set('token', token);
   return `/api/media/playlist/franchise.m3u8?${params.toString()}`;
 }
 
 function updatePlaylistLinks() {
-  if (detail) document.getElementById('pl-download').href = playlistLink(true);
+  if (detail) document.getElementById('pl-download').href = playlistLink();
 }
 
 async function copyPlaylistLink() {
   if (isDirty()) showToast('The link plays the saved order, not the changes in the editor.', 'info', '', 4000);
-  const url = location.origin + playlistLink(true);
+  const url = location.origin + playlistLink();
   try {
     await navigator.clipboard.writeText(url);
-    showToast(document.getElementById('pl-token').value ? 'Playlist link copied.' : 'Copied. Without a token the link only works in this signed-in browser.', 'success', '', 4000);
+    showToast('Playlist link copied.', 'success', '', 4000);
   } catch (e) { prompt('Copy the playlist link', url); }
-}
-
-async function loadTokens() {
-  try {
-    const data = await api('/api/admin/access/tokens');
-    tokens = (data.tokens || []).filter(t => t.token);
-  } catch (e) { tokens = []; }
 }
 
 window.addEventListener('beforeunload', (event) => {
@@ -718,7 +702,6 @@ window.addEventListener('beforeunload', (event) => {
 });
 
 (async function init() {
-  await loadTokens();
   const id = new URLSearchParams(location.search).get('id');
   if (id) openFranchise(id);
   else loadList();

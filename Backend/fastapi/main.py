@@ -12,9 +12,7 @@ from Backend import __version__
 from Backend.fastapi.themes import get_theme, theme_key
 from Backend.fastapi.routes.api_routes import (
     add_custom_catalog_item_api,
-    add_subscription_plan_api,
     apply_media_rescan_api,
-    assign_plan_api,
     auto_catalog_sync_status_api,
     auto_sync_custom_catalogs_api,
     cancel_dbcheck_api,
@@ -23,19 +21,11 @@ from Backend.fastapi.routes.api_routes import (
     clear_cache_api,
     clear_stream_analytics_api,
     create_custom_catalog_api,
-    create_token_api,
-    grant_lifetime_api,
-    set_token_lifetime_api,
-    set_token_expiry_api,
-    subscription_preflight_api,
-    backfill_subscriber_names_api,
     dbcheck_status_api,
     duplicate_check_status_api,
     delete_custom_catalog_api,
     delete_media_api,
     delete_movie_quality_api,
-    delete_request_api,
-    delete_subscription_plan_api,
     export_config_api,
     import_config_api,
     delete_tv_episode_api,
@@ -44,8 +34,6 @@ from Backend.fastapi.routes.api_routes import (
     download_logs_api,
     get_admin_stats_api,
     get_db_stats_api,
-    get_all_subscribers_api,
-    get_all_tokens_api,
     get_auto_catalog_settings_api,
     get_catalog_order_api,
     update_catalog_order_api,
@@ -60,12 +48,7 @@ from Backend.fastapi.routes.api_routes import (
     get_custom_catalog_items_api,
     get_dead_links_api,
     get_media_visibility_api,
-    get_requests_api,
-    request_popular_api,
-    request_search_api,
-    request_submit_api,
     get_stream_analytics_api,
-    get_subscription_plans_api,
     get_settings_api,
     get_logs_api,
     get_manual_session_api,
@@ -82,10 +65,8 @@ from Backend.fastapi.routes.api_routes import (
     version_status_api,
     setup_status_api,
     export_m3u_playlist_api,
-    link_token_user_api,
     list_custom_catalogs_api,
     list_media_api,
-    manage_subscriber_api,
     manual_add_media_api,
     list_manual_add_catalogs_api,
     resolve_manual_metadata_api,
@@ -100,7 +81,6 @@ from Backend.fastapi.routes.api_routes import (
     add_subtitles_api,
     remove_subtitle_api,
     restart_app_api,
-    revoke_token_api,
     scan_status_api,
     search_catalog_media_api,
     set_media_visibility_api,
@@ -125,11 +105,7 @@ from Backend.fastapi.routes.api_routes import (
     update_auto_catalog_settings_api,
     update_custom_catalog_api,
     update_media_api,
-    update_request_api,
     update_settings_api,
-    update_subscription_plan_api,
-    update_token_cf_api,
-    update_token_limits_api,
     gap_check_api,
     gap_apply_api,
 )
@@ -155,11 +131,7 @@ from Backend.fastapi.routes.stremio_routes import router as stremio_router
 from Backend.fastapi.routes.webdav_routes import router as webdav_router
 from Backend.fastapi.routes.cf_routes import router as cf_router
 from Backend.fastapi.routes.template_routes import (
-    admin_access_page,
     admin_dashboard_page,
-    admin_requests_page,
-    admin_subscriptions_page,
-    public_request_page,
     custom_catalogs_page,
     franchises_page,
     dashboard_page,
@@ -173,7 +145,6 @@ from Backend.fastapi.routes.template_routes import (
     tools_page,
 )
 from Backend.fastapi.security.credentials import require_auth
-from Backend.helper.personal import hide_shared_pages, personal_mode, resolve_token
 from Backend.pyrofork.bot import work_loads_summary
 
 templates = Jinja2Templates(directory="Backend/fastapi/templates")
@@ -444,18 +415,6 @@ async def delete_tv_episode(tmdb_id: int, db_index: int, season: int, episode: i
 async def delete_tv_season(tmdb_id: int, db_index: int, season: int, _: bool = Depends(require_auth)):
     return await delete_tv_season_api(tmdb_id, db_index, season)
 
-# A playlist carries working stream links, so it is only given to a signed-in
-# admin, to the holder of a valid access token, or — on a personal server —
-# to the owner
-async def require_playlist_access(request: Request, token: str | None = Query(None)) -> bool:
-    if personal_mode():
-        return True
-    if token:
-        await resolve_token(token)
-        return True
-    return await require_auth(request)
-
-
 @app.get("/api/media/playlist/export.m3u8")
 @app.get("/api/media/playlist/m3u")
 @app.get("/media/playlist/m3u")
@@ -467,17 +426,8 @@ async def export_media_m3u_playlist(
     episode: int | None = Query(None),
     quality_id: str | None = Query(None),
     token: str | None = Query(None),
-    _: bool = Depends(require_playlist_access),
 ):
     return await export_m3u_playlist_api(tmdb_id, db_index, media_type, season, episode, quality_id, token)
-
-# Anime franchises: titles that belong together, and the order to watch them in.
-# Who is asking for a playlist: the token record for a token, None for a signed-in admin.
-async def playlist_viewer(request: Request, token: str | None = Query(None)) -> dict | None:
-    if token:
-        return await resolve_token(token)
-    await require_auth(request)
-    return None
 
 @app.get("/api/media/playlist/franchise.m3u8")
 @app.get("/api/media/playlist/franchise.m3u")
@@ -487,9 +437,8 @@ async def export_franchise_m3u_playlist(
     order: str | None = Query(None, pattern="^(default|recommended|release|chronological|custom)$"),
     quality: str | None = Query(None, max_length=40),
     token: str | None = Query(None),
-    viewer: dict | None = Depends(playlist_viewer),
 ):
-    return await export_franchise_m3u_api(franchise_id, order, quality, token, viewer)
+    return await export_franchise_m3u_api(franchise_id, order, quality, token)
 
 @app.get("/franchises", response_class=HTMLResponse)
 async def franchises(request: Request, _: bool = Depends(require_auth)):
@@ -597,22 +546,6 @@ async def get_workloads(_: bool = Depends(require_auth)):
     except Exception:
         return {"loads": {}}
 
-@app.post("/api/tokens")
-async def create_token(payload: dict, _: bool = Depends(require_auth)):
-    return await create_token_api(payload)
-
-@app.put("/api/tokens/{token}")
-async def update_token(token: str, payload: dict, _: bool = Depends(require_auth)):
-    return await update_token_limits_api(token, payload)
-
-@app.put("/api/tokens/{token}/cf")
-async def update_token_cf(token: str, payload: dict, _: bool = Depends(require_auth)):
-    return await update_token_cf_api(token, payload)
-
-@app.delete("/api/tokens/{token}")
-async def revoke_token(token: str, _: bool = Depends(require_auth)):
-    return await revoke_token_api(token)
-
 @app.get("/api/system/stats")
 async def get_system_stats(_: bool = Depends(require_auth)):
     return await get_system_stats_api()
@@ -640,134 +573,6 @@ async def get_user_activity(page: int = 1, per_page: int = 5, _: bool = Depends(
 @app.post("/api/admin/clear-analytics")
 async def clear_analytics(_: bool = Depends(require_auth)):
     return await clear_stream_analytics_api()
-
-# Tokens, plans and content requests belong to a shared installation. On a
-# personal server they are switched off: see helper/personal.py and PERSONAL in
-# config.env. The routes answer 404, as if they did not exist.
-async def require_shared(request: Request) -> bool:
-    if hide_shared_pages():
-        raise HTTPException(status_code=404, detail="Not found")
-    return await require_auth(request)
-
-
-@app.get("/admin/subscriptions", response_class=HTMLResponse)
-async def admin_subscriptions(request: Request, _: bool = Depends(require_shared)):
-    return await admin_subscriptions_page(request, _)
-
-@app.get("/api/admin/subscriptions/plans")
-async def get_subscription_plans(_: bool = Depends(require_shared)):
-    return await get_subscription_plans_api()
-
-@app.post("/api/admin/subscriptions/plans")
-async def add_subscription_plan(payload: dict, _: bool = Depends(require_shared)):
-    return await add_subscription_plan_api(payload)
-
-@app.put("/api/admin/subscriptions/plans/{plan_id}")
-async def update_subscription_plan(plan_id: str, payload: dict, _: bool = Depends(require_shared)):
-    return await update_subscription_plan_api(plan_id, payload)
-
-@app.delete("/api/admin/subscriptions/plans/{plan_id}")
-async def delete_subscription_plan(plan_id: str, _: bool = Depends(require_shared)):
-    return await delete_subscription_plan_api(plan_id)
-
-@app.get("/api/admin/subscriptions/users")
-async def get_subscribers(_: bool = Depends(require_shared)):
-    return await get_all_subscribers_api()
-
-@app.post("/api/admin/subscriptions/users/{user_id}/manage")
-async def manage_subscriber(user_id: int, payload: dict, _: bool = Depends(require_shared)):
-    return await manage_subscriber_api(user_id, payload)
-
-
-# Access management
-@app.get("/admin/access", response_class=HTMLResponse)
-async def admin_access(request: Request, _: bool = Depends(require_shared)):
-    return await admin_access_page(request, _)
-
-@app.get("/api/admin/access/tokens")
-async def get_access_tokens(_: bool = Depends(require_shared)):
-    return await get_all_tokens_api()
-
-@app.delete("/api/admin/access/tokens/{token}")
-async def delete_access_token(token: str, _: bool = Depends(require_shared)):
-    return await revoke_token_api(token)
-
-@app.post("/api/admin/access/users/{user_id}/assign-plan")
-async def assign_access_plan(user_id: int, payload: dict, _: bool = Depends(require_shared)):
-    days = int(payload.get("days", 0))
-    return await assign_plan_api(user_id, days)
-
-@app.patch("/api/admin/access/tokens/{token}/link-user")
-async def link_token_to_user(token: str, payload: dict, _: bool = Depends(require_shared)):
-    user_id = int(payload.get("user_id", 0))
-    if not user_id:
-        raise HTTPException(status_code=400, detail="user_id is required.")
-    return await link_token_user_api(token, user_id)
-
-@app.patch("/api/admin/access/tokens/{token}/lifetime")
-async def set_token_lifetime(token: str, payload: dict, _: bool = Depends(require_shared)):
-    return await set_token_lifetime_api(token, payload)
-
-@app.post("/api/admin/access/tokens/{token}/expiry")
-async def set_token_expiry(token: str, payload: dict, _: bool = Depends(require_shared)):
-    return await set_token_expiry_api(token, payload)
-
-@app.post("/api/admin/access/grant-lifetime")
-async def grant_lifetime(_: bool = Depends(require_shared)):
-    return await grant_lifetime_api()
-
-@app.get("/api/admin/subscriptions/preflight")
-async def subscription_preflight(_: bool = Depends(require_shared)):
-    return await subscription_preflight_api()
-
-@app.post("/api/admin/subscriptions/backfill-names")
-async def backfill_subscriber_names(_: bool = Depends(require_shared)):
-    return await backfill_subscriber_names_api()
-
-
-# Public content request page (no auth)
-@app.get("/request", response_class=HTMLResponse)
-async def public_request(request: Request):
-    if hide_shared_pages():
-        raise HTTPException(status_code=404, detail="Not found")
-    return await public_request_page(request)
-
-@app.get("/api/request/search")
-async def request_search(q: str = Query("")):
-    if hide_shared_pages():
-        raise HTTPException(status_code=404, detail="Not found")
-    return await request_search_api(q)
-
-@app.get("/api/request/popular")
-async def request_popular():
-    if hide_shared_pages():
-        raise HTTPException(status_code=404, detail="Not found")
-    return await request_popular_api()
-
-@app.post("/api/request/submit")
-async def request_submit(payload: dict, request: Request):
-    if hide_shared_pages():
-        raise HTTPException(status_code=404, detail="Not found")
-    client_ip = request.client.host if request.client else None
-    return await request_submit_api(payload, client_ip)
-
-
-# Admin content requests
-@app.get("/admin/requests", response_class=HTMLResponse)
-async def admin_requests(request: Request, _: bool = Depends(require_shared)):
-    return await admin_requests_page(request, _)
-
-@app.get("/api/admin/requests")
-async def get_requests(_: bool = Depends(require_shared)):
-    return await get_requests_api()
-
-@app.patch("/api/admin/requests/{request_id}")
-async def update_request(request_id: str, payload: dict, _: bool = Depends(require_shared)):
-    return await update_request_api(request_id, payload)
-
-@app.delete("/api/admin/requests/{request_id}")
-async def delete_request_route(request_id: str, _: bool = Depends(require_shared)):
-    return await delete_request_api(request_id)
 
 @app.get("/api/system/speedtest")
 async def speed_test(

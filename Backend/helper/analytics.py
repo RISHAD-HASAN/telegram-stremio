@@ -202,35 +202,19 @@ async def get_activity_overview(page: int = 1, per_page: int = 5) -> dict:
     now = datetime.utcnow()
     cutoff = now - timedelta(seconds=ONLINE_WINDOW)
     coll = db.dbs["tracking"]["user_activity"]
-    tokens_coll = db.dbs["tracking"]["api_tokens"]
-
-    valid_tokens = set()
-    try:
-        async for doc in tokens_coll.find({}, {"token": 1}):
-            tok = doc.get("token")
-            if tok:
-                valid_tokens.add(tok)
-    except Exception:
-        valid_tokens = set()
-
-    if valid_tokens:
-        try:
-            await coll.delete_many({"_id": {"$nin": list(valid_tokens)}})
-        except Exception:
-            pass
 
     playing = {}
     now_ts = time.time()
     for info in ACTIVE_STREAMS.values():
         meta = info.get("meta", {}) or {}
         tok = meta.get("token")
-        if tok not in valid_tokens or not info.get("total_bytes") or not is_active_stream(info, now_ts):
+        if not tok or not info.get("total_bytes") or not is_active_stream(info, now_ts):
             continue
         rank = (info.get("last_ts") or 0, info.get("start_ts") or 0)
         if tok not in playing or rank > playing[tok][0]:
             playing[tok] = (rank, meta.get("title") or "Streaming", meta.get("source"))
 
-    match = {"_id": {"$in": list(valid_tokens)}} if valid_tokens else {"_id": {"$exists": False}}
+    match: dict = {}
     try:
         total = await coll.count_documents(match)
         online_count = await coll.count_documents({**match, "last_active": {"$gte": cutoff}})
@@ -251,8 +235,6 @@ async def get_activity_overview(page: int = 1, per_page: int = 5) -> dict:
     rows = []
     for d in docs:
         token = d.get("_id")
-        if token not in valid_tokens:
-            continue
         last = d.get("last_active")
         _, title, source = playing.get(token, (None, None, None))
         online = token in playing

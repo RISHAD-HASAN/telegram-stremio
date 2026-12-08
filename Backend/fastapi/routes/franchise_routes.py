@@ -23,7 +23,6 @@ from Backend.fastapi.routes.api_routes import (
     playlist_stream_lines,
     playlist_subtitles,
 )
-from Backend.fastapi.routes.stremio_routes import _token_can_view
 from Backend.helper import franchise as fr
 from Backend.helper.franchise import FranchiseError
 
@@ -312,13 +311,6 @@ def _attribute(value: Any) -> str:
     return str(value if value is not None else "").replace('"', "'")
 
 
-def _viewer_may_play(viewer: Optional[dict], doc: dict) -> bool:
-    """A token only gets links for titles its add-on would show; an admin session gets all."""
-    if viewer is None:
-        return True
-    return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], viewer)
-
-
 def _stream_for(streams: List[dict], quality: Optional[str]) -> tuple:
     """(file, matched): the file with the wanted quality label, else the usual first file."""
     wanted = str(quality or "").strip().lower()
@@ -335,16 +327,9 @@ async def export_franchise_m3u_api(
     order: Optional[str] = None,
     quality: Optional[str] = None,
     token: Optional[str] = None,
-    viewer: Optional[dict] = None,
 ) -> Response:
-    """One continuous playlist of a franchise, in the chosen order.
-
-    viewer is the verified token record when the request came with a token, None for
-    a signed-in admin.
-    """
+    """One continuous playlist of a franchise, in the chosen order."""
     franchise = await _require_franchise(franchise_id)
-    if viewer is not None and (viewer.get("subscription_expired") or viewer.get("limit_exceeded")):
-        raise HTTPException(status_code=403, detail="This access token cannot stream right now.")
 
     docs = await fr.load_docs(db, fr.franchise_refs(franchise))
     try:
@@ -352,9 +337,8 @@ async def export_franchise_m3u_api(
     except FranchiseError as e:
         raise _bad_request(e)
 
-    token, base_url = await playlist_context(token)
-    items = [item for item in resolved["items"] if _viewer_may_play(viewer, item["doc"])]
-    hidden = len(resolved["items"]) - len(items)
+    token, base_url = await playlist_context()
+    items = resolved["items"]
     if not items:
         raise HTTPException(status_code=404, detail="Nothing in this franchise can be played.")
 
@@ -363,14 +347,10 @@ async def export_franchise_m3u_api(
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", f"#PLAYLIST:{name} - {label} order"]
     if resolved["notice"]:
         lines.append(f"# {resolved['notice']}")
-    if viewer is None:
-        # Details name titles; a token gets only what it may see
-        for problem in resolved["problems"]:
-            lines.append(f"# Left out: {problem['detail']}")
-        for title in resolved["unplaced"]:
-            lines.append(f"# Not in this saved order: {title['title']}")
-    if hidden:
-        lines.append(f"# Left out: {hidden} item{'' if hidden == 1 else 's'} this access token may not see.")
+    for problem in resolved["problems"]:
+        lines.append(f"# Left out: {problem['detail']}")
+    for title in resolved["unplaced"]:
+        lines.append(f"# Not in this saved order: {title['title']}")
 
     group = _attribute(name)
     width = max(3, len(str(len(items))))

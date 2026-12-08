@@ -9,7 +9,7 @@ from typing import Dict
 from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from fastapi.responses import Response as PlainResponse
 from fastapi.responses import StreamingResponse
 
@@ -17,13 +17,10 @@ from Backend import db
 from Backend.fastapi.security.credentials import require_auth
 from Backend.helper.personal import resolve_token
 from Backend.helper.analytics import client_ip_from, record_stream_start
-from Backend.helper import own_bots
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.cf_live import is_active_stream
-from Backend.helper.cf_stream import cf_stream_url
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.encrypt import decode_string, encode_string
-from Backend.helper.utils import track_usage
+from Backend.helper.encrypt import decode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
 from Backend.logger import LOGGER
@@ -338,19 +335,6 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
 async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
     decoded = await decode_string(id)
 
-    if not decoded.get("global") and own_bots.active(token_data):
-        try:
-            moved = await own_bots.remap(token_data, decoded)
-            cf = own_bots.worker(token_data)
-            if cf and request.query_params.get("via") == "cf":
-                return RedirectResponse(cf_stream_url(token, await encode_string(moved), quote(name), cf["url"], cf["secret"]), status_code=302)
-            pool = await own_bots.pool_for(token_data)
-            if pool:
-                decoded = moved
-                _pool.set(pool)
-        except Exception as e:
-            LOGGER.warning(f"[OWN BOTS] Falling back to owner bots: {e}")
-
     if request.method != "HEAD":
         asyncio.create_task(record_stream_start(
             token,
@@ -489,7 +473,6 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
         title_task=title_task,
     )
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
     return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 
 
@@ -520,7 +503,6 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
 
     parallelism, prefetch_count = _prefetch_for(index)
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=start, end=end, chunk_size=chunk_size,
@@ -583,7 +565,6 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
     body_gen = await streamer.prefetch_stream(
         file_id=file_id,
         client_index=USERBOT_CLIENT_INDEX,
@@ -632,7 +613,6 @@ async def global_virtual_media_streamer(request: Request, parts_payload: list, t
         "split_parts": len(parts),
     }
 
-    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=start, end=end, chunk_size=1024 * 1024,
@@ -720,7 +700,6 @@ async def _zip_media_streamer(request, parts_payload, token, token_data, stream_
         "token": token,
         "zip_parts": len(parts),
     }
-    asyncio.create_task(track_usage(stream_id, token, token_data))
 
     body_gen = virtual_stream_generator(
         parts=parts, start=data_offset + start, end=data_offset + end, chunk_size=1024 * 1024,

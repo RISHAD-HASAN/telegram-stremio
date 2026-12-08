@@ -1,6 +1,4 @@
 import re
-import secrets
-import string
 from asyncio import create_task
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,7 +13,6 @@ from Backend.config import Telegram
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.modal import Episode, MovieSchema, QualityDetail, QualityPart, Season, TVShowSchema
 from Backend.helper.quality_checker import QualityChecker
-from Backend.helper.personal import addon_url as addon_url_for, personal_mode
 from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
@@ -280,25 +277,9 @@ class Database:
         LOGGER.info(f"reload_extra_databases: {message}")
         return {"added": added, "removed": removed, "message": message}
 
-    # User Subscription Management
+    # The owner, as the bot and the analytics know them
     async def get_user(self, user_id: int) -> Optional[dict]:
         return await self.dbs["tracking"]["users"].find_one({"_id": user_id})
-
-    # Whether a user doc represents a currently-active subscription
-    @staticmethod
-    def is_subscription_active(user: Optional[dict], now: datetime = None) -> bool:
-        if not user or user.get("subscription_status") != "active":
-            return False
-        expiry = user.get("subscription_expiry")
-        if not expiry:
-            return False
-        reference = now or datetime.utcnow()
-        try:
-            if expiry.tzinfo is not None:
-                reference = datetime.now(timezone.utc)
-        except AttributeError:
-            pass
-        return expiry > reference
 
     # (movie_count, tv_count) totals summed across per-DB stats
     @staticmethod
@@ -314,275 +295,29 @@ class Database:
             upsert=True
         )
 
-    async def set_pending_payment(self, user_id: int, plan_duration: int, msg_id: int, price=0, admin_messages: list = None, currency: str = "INR"):
-        update_data = {
-            "pending_payment": {
-                "duration": plan_duration,
-                "price": price,
-                "currency": (currency or "INR").upper(),
-                "msg_id": msg_id,
-                "date": datetime.utcnow(),
-            }
-        }
-        if admin_messages is not None:
-            update_data["pending_payment"]["admin_messages"] = admin_messages
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": update_data},
-            upsert=True
-        )
-
-    async def approve_payment(self, user_id: int) -> Optional[dict]:
-        user = await self.get_user(user_id)
-        if not user or "pending_payment" not in user:
-            return None
-
-        duration = user["pending_payment"]["duration"]
-        
-        # Calculate new expiry
-        current_expiry = user.get("subscription_expiry")
-        now = datetime.utcnow()
-        if current_expiry and current_expiry > now:
-            new_expiry = current_expiry + timedelta(days=duration)
-        else:
-            new_expiry = now + timedelta(days=duration)
-
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {
-                "$set": {"subscription_expiry": new_expiry, "subscription_status": "active"},
-                "$unset": {"pending_payment": ""}
-            }
-        )
-        return await self.get_user(user_id)
-
-    async def reject_payment(self, user_id: int) -> bool:
-        result = await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$unset": {"pending_payment": ""}}
-        )
-        return result.modified_count > 0
-
-    async def get_expired_users(self) -> List[dict]:
-        cursor = self.dbs["tracking"]["users"].find({
-            "subscription_expiry": {"$lt": datetime.utcnow()},
-            "subscription_status": "active"
-        })
-        return await cursor.to_list(None)
-
-    async def mark_user_expired(self, user_id: int):
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": {"subscription_status": "expired"}}
-        )
-
-    async def get_expiring_users(self, hours: int = 24) -> List[dict]:
-        now = datetime.utcnow()
-        target_time = now + timedelta(hours=hours)
-        cursor = self.dbs["tracking"]["users"].find({
-            "subscription_expiry": {"$gt": now, "$lte": target_time},
-            "reminder_sent": {"$ne": True},
-            "subscription_status": "active"
-        })
-        return await cursor.to_list(None)
-        
-    async def mark_reminder_sent(self, user_id: int):
-         await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": {"reminder_sent": True}}
-        )
-
-    # Admin Subscription Management
-    async def get_subscription_plans(self) -> List[dict]:
-        cursor = self.dbs["tracking"]["sub_plans"].find().sort("days", ASCENDING)
-        plans = await cursor.to_list(None)
-        return [convert_objectid_to_str(plan) for plan in plans]
-
-    async def add_subscription_plan(self, days: int, price: float, currency: str = "INR") -> Optional[str]:
-        result = await self.dbs["tracking"]["sub_plans"].insert_one({
-            "days": days,
-            "price": price,
-            "currency": (currency or "INR").upper(),
-            "created_at": datetime.utcnow()
-        })
-        return str(result.inserted_id)
-
-    async def update_subscription_plan(self, plan_id: str, days: int, price: float, currency: str = "INR") -> bool:
-        try:
-            result = await self.dbs["tracking"]["sub_plans"].update_one(
-                {"_id": ObjectId(plan_id)},
-                {"$set": {"days": days, "price": price, "currency": (currency or "INR").upper(), "updated_at": datetime.utcnow()}}
-            )
-            return result.modified_count > 0
-        except Exception:
-            return False
-
-    async def delete_subscription_plan(self, plan_id: str) -> bool:
-        try:
-            result = await self.dbs["tracking"]["sub_plans"].delete_one({"_id": ObjectId(plan_id)})
-            return result.deleted_count > 0
-        except Exception:
-            return False
-
-    async def get_all_subscribers(self) -> List[dict]:
-        cursor = self.dbs["tracking"]["users"].find({
-            "subscription_status": {"$in": ["active", "expired"]}
-        }).sort("subscription_expiry", DESCENDING)
-        users = await cursor.to_list(None)
-        return [convert_objectid_to_str(u) for u in users]
-
-    async def manage_subscriber(self, user_id: int, action: str, days: int = 0) -> bool:
-        now = datetime.utcnow()
-        user = await self.get_user(user_id)
-
-        if action in ("extend", "reduce"):
-            current_expiry = user.get("subscription_expiry") if user else None
-
-            if action == "extend":
-                base = current_expiry if (current_expiry and current_expiry > now) else now
-                new_expiry = base + timedelta(days=days)
-            else:
-                if current_expiry:
-                    new_expiry = current_expiry - timedelta(days=days)
-                    if new_expiry < now:
-                        new_expiry = now
-                else:
-                    new_expiry = now
-
-            status = "active" if new_expiry > now else "expired"
-
-            await self.dbs["tracking"]["users"].update_one(
-                {"_id": user_id},
-                {
-                    "$set": {"subscription_expiry": new_expiry, "subscription_status": status},
-                    "$setOnInsert": {
-                        "first_name": f"User {user_id}",
-                        "username": None,
-                        "created_at": now,
-                    },
-                },
-                upsert=True
-            )
-            if status == "active":
-                await self.ensure_api_token_for_user(user_id, (user or {}).get("first_name"))
-            await self.align_token_with_subscription(user_id)
-            return True
-
-        elif action == "delete":
-            await self.dbs["tracking"]["users"].update_one(
-                {"_id": user_id},
-                {"$set": {"subscription_status": "expired", "subscription_expiry": now}}
-            )
-            await self.align_token_with_subscription(user_id)
-            return True
-
-        elif action == "remove":
-            await self.align_token_with_subscription(user_id)
-            await self.dbs["tracking"]["users"].delete_one({"_id": user_id})
-            return True
-
-        return False
-
-    # Update a subscriber's display name (and the linked token's name)
-    async def update_subscriber_name(self, user_id: int, name: str) -> None:
-        await self.dbs["tracking"]["users"].update_one({"_id": user_id}, {"$set": {"first_name": name}})
-        await self.dbs["tracking"]["api_tokens"].update_one({"user_id": user_id}, {"$set": {"name": name}})
-
-    async def assign_subscription(self, user_id: int, days: int, name: str = None) -> dict:
-        # Upsert a subscription for any user_id, creating a record if it doesn't exist
-        now = datetime.utcnow()
-
-        user = await self.get_user(user_id)
-        if user:
-            current_expiry = user.get("subscription_expiry")
-            if current_expiry and current_expiry > now:
-                new_expiry = current_expiry + timedelta(days=days)
-            else:
-                new_expiry = now + timedelta(days=days)
-        else:
-            new_expiry = now + timedelta(days=days)
-
-        set_fields = {"subscription_expiry": new_expiry, "subscription_status": "active"}
-        insert_fields = {"_id": user_id, "username": None, "created_at": now}
-        if name:
-            set_fields["first_name"] = name
-        else:
-            insert_fields["first_name"] = f"User {user_id}"
-
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": set_fields, "$setOnInsert": insert_fields},
-            upsert=True
-        )
-        token_doc = await self.ensure_api_token_for_user(user_id, (user or {}).get("first_name"))
-        token = token_doc.get("token") if token_doc else None
-        await self.align_token_with_subscription(user_id)
-        return {
-            "user_id": user_id,
-            "subscription_expiry": new_expiry.isoformat(),
-            "subscription_status": "active",
-            "days_assigned": days,
-            "token": token,
-            "addon_url": (
-                addon_url_for(SettingsManager.current().base_url) if personal_mode()
-                else (f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None)
-            ),
-        }
-
-    # Give a user's token never-expiring access (clears any expiry date)
-    async def set_user_never_expires(self, user_id: int, name: str = None) -> dict:
-        now = datetime.utcnow()
-        user = await self.get_user(user_id)
-        set_fields = {"subscription_status": "active"}
-        insert_fields = {"username": None, "created_at": now}
-        if name:
-            set_fields["first_name"] = name
-        else:
-            insert_fields["first_name"] = f"User {user_id}"
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": set_fields, "$unset": {"subscription_expiry": ""}, "$setOnInsert": insert_fields},
-            upsert=True,
-        )
-        token_doc = await self.ensure_api_token_for_user(user_id, (user or {}).get("first_name"))
-        token = token_doc.get("token") if token_doc else None
-        if token:
-            await self.set_token_lifetime(token, True)
-        return {
-            "user_id": user_id,
-            "never_expires": True,
-            "token": token,
-            "addon_url": (
-                addon_url_for(SettingsManager.current().base_url) if personal_mode()
-                else (f"{SettingsManager.current().base_url}/stremio/{token}/manifest.json" if token else None)
-            ),
-        }
-
     # Custom Catalog Management
     # Backfill the visibility model on catalogs that predate it
     @staticmethod
     def _normalize_catalog(catalog: Optional[dict]) -> Optional[dict]:
         if not catalog:
             return catalog
-        if catalog.get("visibility") not in ("public", "tokens", "owner"):
+        if catalog.get("visibility") not in ("public", "owner"):
             catalog["visibility"] = "public" if catalog.get("visible", True) else "owner"
-        catalog.setdefault("allowed_tokens", [])
         catalog.setdefault("exclusive", False)
         catalog.setdefault("searchable", False)
         return catalog
 
-    async def create_custom_catalog(self, name: str, visibility: str = "public", allowed_tokens: Optional[List[str]] = None) -> Optional[str]:
+    async def create_custom_catalog(self, name: str, visibility: str = "public") -> Optional[str]:
         name = (name or "").strip()
         if not name:
             return None
 
-        if visibility not in ("public", "tokens", "owner"):
+        if visibility not in ("public", "owner"):
             visibility = "public"
         now = datetime.utcnow()
         result = await self.dbs["tracking"]["custom_catalogs"].insert_one({
             "name": name,
             "visibility": visibility,
-            "allowed_tokens": list(allowed_tokens or []),
             "visible": visibility != "owner",
             "exclusive": False,
             "searchable": False,
@@ -592,13 +327,13 @@ class Database:
         })
         return str(result.inserted_id)
 
-    #----- slim=True keeps only distinct (media_type, visibility, allowed_tokens) per item
+    #----- slim=True keeps only distinct (media_type, visibility) per item
     async def get_custom_catalogs(self, visible_only: bool = False, slim: bool = False, item_fields: Optional[tuple] = None) -> List[dict]:
         pipeline = [{"$match": {"visible": True} if visible_only else {}}, {"$sort": {"updated_at": DESCENDING}}]
         if slim:
             pipeline.append({"$addFields": {"items": {"$setUnion": [{"$map": {
                 "input": {"$ifNull": ["$items", []]},
-                "in": {"media_type": "$$this.media_type", "visibility": "$$this.visibility", "allowed_tokens": "$$this.allowed_tokens"},
+                "in": {"media_type": "$$this.media_type", "visibility": "$$this.visibility"},
             }}]}}})
         if item_fields is not None:
             pipeline.append({"$addFields": {"item_count": {"$size": {"$ifNull": ["$items", []]}}}})
@@ -624,7 +359,6 @@ class Database:
         catalog_id: str,
         name: Optional[str] = None,
         visibility: Optional[str] = None,
-        allowed_tokens: Optional[List[str]] = None,
         exclusive: Optional[bool] = None,
         searchable: Optional[bool] = None,
     ) -> bool:
@@ -642,22 +376,19 @@ class Database:
                 update_data["name"] = clean_name
 
         # Setting catalog visibility cascades to every title in the catalog
-        cascade = visibility in ("public", "tokens", "owner")
-        tokens = list(allowed_tokens or [])
+        cascade = visibility in ("public", "owner")
         final_visibility = visibility if cascade else existing.get("visibility", "public")
         if cascade:
             update_data["visibility"] = visibility
             update_data["visible"] = visibility != "owner"
-            update_data["allowed_tokens"] = tokens
             update_data["items.$[].visibility"] = visibility
-            update_data["items.$[].allowed_tokens"] = tokens
 
         # Exclusive locks every title to this catalog only (never on auto catalogs,
         # and only meaningful for restricted visibility)
         is_auto = bool(existing.get("auto"))
         want_exclusive = None
         if exclusive is not None and not is_auto:
-            want_exclusive = bool(exclusive) and final_visibility in ("tokens", "owner")
+            want_exclusive = bool(exclusive) and final_visibility == "owner"
             update_data["exclusive"] = want_exclusive
             update_data["searchable"] = bool(searchable) if want_exclusive else False
 
@@ -675,7 +406,7 @@ class Database:
         # Stamp visibility onto the underlying media documents so the default
         # Latest/Popular catalogs and search honour it too
         if cascade:
-            await self._apply_visibility_to_docs(items, final_visibility, tokens)
+            await self._apply_visibility_to_docs(items, final_visibility)
 
         # Apply/clear exclusivity on the documents and purge from every other catalog
         if want_exclusive is True:
@@ -687,7 +418,7 @@ class Database:
         return result.modified_count > 0
 
     # Stamp visibility onto media documents referenced by the given catalog items
-    async def _apply_visibility_to_docs(self, items: List[dict], visibility: str, allowed_tokens: List[str]) -> None:
+    async def _apply_visibility_to_docs(self, items: List[dict], visibility: str) -> None:
         groups: Dict[Tuple[int, str], List[int]] = {}
         for it in items or []:
             try:
@@ -704,7 +435,7 @@ class Database:
                 # Metadata-only change: never touch updated_on (keeps Latest order)
                 await self.dbs[db_key][collection].update_many(
                     {"tmdb_id": {"$in": ids}},
-                    {"$set": {"visibility": visibility, "allowed_tokens": allowed_tokens}},
+                    {"$set": {"visibility": visibility}},
                 )
             except Exception as e:
                 LOGGER.error(f"_apply_visibility_to_docs failed for {db_key}.{collection}: {e}")
@@ -788,36 +519,13 @@ class Database:
         item = {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": self._collection_for(media_type)}
         await self._clear_exclusivity_from_docs([item])
 
-    # Override one title's visibility inside a single catalog
-    async def set_catalog_item_visibility(
-        self, catalog_id: str, tmdb_id: int, db_index: int, media_type: str,
-        visibility: str, allowed_tokens: Optional[List[str]] = None,
-    ) -> bool:
-        if visibility not in ("public", "tokens", "owner"):
-            return False
-        media_type = self._collection_for(media_type)
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].update_one(
-                {"_id": ObjectId(catalog_id),
-                 "items": {"$elemMatch": {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": media_type}}},
-                {"$set": {
-                    "items.$.visibility": visibility,
-                    "items.$.allowed_tokens": list(allowed_tokens or []),
-                    "updated_at": datetime.utcnow(),
-                }},
-            )
-            return result.modified_count > 0
-        except Exception:
-            return False
-
     # Set a title's own visibility (source of truth for default + custom catalogs)
     async def set_media_visibility(
         self, tmdb_id: int, db_index: int, media_type: str,
-        visibility: str, allowed_tokens: Optional[List[str]] = None,
+        visibility: str,
     ) -> int:
-        if visibility not in ("public", "tokens", "owner"):
+        if visibility not in ("public", "owner"):
             return 0
-        tokens = list(allowed_tokens or [])
         collection = self._collection_for(media_type)
         now = datetime.utcnow()
 
@@ -827,7 +535,7 @@ class Database:
                 # Metadata-only change: never touch updated_on (keeps Latest order)
                 await self.dbs[db_key][collection].update_one(
                     {"tmdb_id": int(tmdb_id)},
-                    {"$set": {"visibility": visibility, "allowed_tokens": tokens}},
+                    {"$set": {"visibility": visibility}},
                 )
             except Exception as e:
                 LOGGER.error(f"set_media_visibility doc update failed: {e}")
@@ -838,7 +546,6 @@ class Database:
                 {"items": {"$elemMatch": {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": collection}}},
                 {"$set": {
                     "items.$.visibility": visibility,
-                    "items.$.allowed_tokens": tokens,
                     "updated_at": now,
                 }},
             )
@@ -851,10 +558,7 @@ class Database:
         doc = await self.get_document(media_type, int(tmdb_id), int(db_index))
         if not doc:
             return None
-        return {
-            "visibility": doc.get("visibility") or "public",
-            "allowed_tokens": doc.get("allowed_tokens") or [],
-        }
+        return {"visibility": doc.get("visibility") or "public"}
 
     async def delete_custom_catalog(self, catalog_id: str) -> bool:
         try:
@@ -874,7 +578,6 @@ class Database:
             "media_type": media_type,
             "added_at": datetime.utcnow(),
             "visibility": (doc.get("visibility") if doc else None) or "public",
-            "allowed_tokens": (doc.get("allowed_tokens") if doc else None) or [],
         }
         try:
             result = await self.dbs["tracking"]["custom_catalogs"].update_one(
@@ -2294,226 +1997,6 @@ class Database:
                 })
         return stats
 
-
-    # API Token Methods
-
-    async def add_api_token(self, name: str, daily_limit_gb: float = None, monthly_limit_gb: float = None, user_id: int = None, subscription_exempt: bool = False) -> dict:
-        # If a user_id is provided, return existing token if already created
-        if user_id:
-            existing = await self.dbs["tracking"]["api_tokens"].find_one({"user_id": user_id})
-            if existing:
-                return convert_objectid_to_str(existing)
-
-        alphabet = string.ascii_letters + string.digits
-        token = ''.join(secrets.choice(alphabet) for _ in range(32))
-
-        token_doc = {
-            "name": name,
-            "token": token,
-            "user_id": user_id,
-            "is_admin": self._is_owner(user_id),
-            "subscription_exempt": bool(subscription_exempt),
-            "expires_at": None,
-            "created_at": datetime.utcnow(),
-            "limits": {
-                "daily_limit_gb": daily_limit_gb if daily_limit_gb else 0,
-                "monthly_limit_gb": monthly_limit_gb if monthly_limit_gb else 0
-            },
-            "usage": {
-                "total_bytes": 0,
-                "daily": {"date": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "bytes": 0},
-                "monthly": {"month": datetime.now(timezone.utc).strftime("%Y-%m"), "bytes": 0}
-            }
-        }
-
-        await self.dbs["tracking"]["api_tokens"].insert_one(token_doc)
-        return convert_objectid_to_str(token_doc)
-
-    # Return the user's token, creating one if none exists
-    async def ensure_api_token_for_user(self, user_id: int, name: str = None) -> Optional[dict]:
-        if not user_id:
-            return None
-        existing = await self.dbs["tracking"]["api_tokens"].find_one({"user_id": user_id})
-        if existing:
-            return convert_objectid_to_str(existing)
-        return await self.add_api_token(name or f"User {user_id}", user_id=user_id)
-
-    async def align_token_with_subscription(self, user_id: int) -> None:
-        if not SettingsManager.current().subscription:
-            return
-        doc = await self.dbs["tracking"]["api_tokens"].find_one({"user_id": user_id})
-        if doc:
-            await self.dbs["tracking"]["api_tokens"].update_one(
-                {"_id": doc["_id"]},
-                {"$set": {"subscription_exempt": False, "expires_at": None}},
-            )
-
-    # Toggle a token's lifetime (subscription-exempt) flag
-    async def set_token_lifetime(self, token: str, exempt: bool) -> bool:
-        result = await self.dbs["tracking"]["api_tokens"].update_one(
-            {"token": token}, {"$set": {"subscription_exempt": bool(exempt)}}
-        )
-        return result.modified_count > 0
-
-    # Set/extend/reduce a token's own expiry (used when subscription mode is off).
-    # 'set' with 0/None days clears the expiry (never expires).
-    async def update_token_expiry(self, token: str, action: str = "set", days: int = 0) -> Optional[dict]:
-        doc = await self.dbs["tracking"]["api_tokens"].find_one({"token": token})
-        if not doc:
-            return None
-        now = datetime.utcnow()
-        current = doc.get("expires_at")
-        if action == "set":
-            new_expiry = now + timedelta(days=days) if days and days > 0 else None
-        elif action == "extend":
-            base = current if (current and current > now) else now
-            new_expiry = base + timedelta(days=days)
-        elif action == "reduce":
-            base = current if current else now
-            new_expiry = base - timedelta(days=days)
-            if new_expiry < now:
-                new_expiry = now
-        else:
-            return None
-        await self.dbs["tracking"]["api_tokens"].update_one(
-            {"token": token},
-            {"$set": {"expires_at": new_expiry, "subscription_exempt": new_expiry is None}},
-        )
-        return await self.get_api_token(token)
-
-    # Mark every token that isn't linked to a user as lifetime
-    async def grant_lifetime_to_unlinked(self) -> int:
-        result = await self.dbs["tracking"]["api_tokens"].update_many(
-            {"$or": [{"user_id": None}, {"user_id": {"$exists": False}}]},
-            {"$set": {"subscription_exempt": True}},
-        )
-        return result.modified_count
-
-    # Count tokens that would stop working if subscription mode is enabled
-    async def count_uncovered_tokens(self) -> int:
-        tokens = await self.get_all_api_tokens()
-        now = datetime.utcnow()
-        count = 0
-        for t in tokens:
-            if t.get("is_admin") or t.get("subscription_exempt"):
-                continue
-            exp = t.get("expires_at")
-            if exp and exp > now:
-                continue  # token has its own live expiry (honoured in sub mode)
-            uid = t.get("user_id")
-            if not uid:
-                count += 1
-                continue
-            if not self.is_subscription_active(await self.get_user(int(uid))):
-                count += 1
-        return count
-
-    async def get_api_token(self, token: str) -> Optional[dict]:
-        doc = await self.dbs["tracking"]["api_tokens"].find_one({"token": token})
-        return convert_objectid_to_str(doc) if doc else None
-
-    # The (single) token linked to a given user_id, if any
-    async def get_api_token_by_user(self, user_id: int) -> Optional[dict]:
-        doc = await self.dbs["tracking"]["api_tokens"].find_one({"user_id": user_id})
-        return convert_objectid_to_str(doc) if doc else None
-
-    async def get_all_api_tokens(self) -> List[dict]:
-        cursor = self.dbs["tracking"]["api_tokens"].find().sort("created_at", DESCENDING)
-        tokens = await cursor.to_list(None)
-        return [convert_objectid_to_str(token) for token in tokens]
-
-    async def get_api_tokens(self) -> List[dict]:
-        return await self.get_all_api_tokens()
-
-    async def revoke_api_token(self, token: str) -> bool:
-        result = await self.dbs["tracking"]["api_tokens"].delete_one({"token": token})
-        if result.deleted_count > 0:
-            try:
-                await self.dbs["tracking"]["user_activity"].delete_one({"_id": token})
-            except Exception:
-                pass
-        return result.deleted_count > 0
-
-    async def set_token_config(self, token: str, config: dict) -> bool:
-        result = await self.dbs["tracking"]["api_tokens"].update_one(
-            {"token": token}, {"$set": {"config": config}}
-        )
-        return result.modified_count > 0 or result.matched_count > 0
-
-    async def link_token_user(self, token: str, user_id: int, name: str = None) -> bool:
-        # Link an existing token to a Telegram user_id; elevate to admin when
-        # the linked user is the configured owner. Optionally overwrite the name.
-        update = {"user_id": user_id, "is_admin": self._is_owner(user_id)}
-        if name:
-            update["name"] = name
-        result = await self.dbs["tracking"]["api_tokens"].update_one(
-            {"token": token}, {"$set": update}
-        )
-        return result.modified_count > 0
-
-    @staticmethod
-    def _is_owner(user_id) -> bool:
-        try:
-            return user_id is not None and int(user_id) == int(Telegram.OWNER_ID)
-        except (TypeError, ValueError):
-            return False
-
-    async def update_token_usage(self, token: str, bytes_delta: int):
-        now = datetime.now(timezone.utc)
-        periods = {"daily": ("date", now.strftime("%Y-%m-%d")), "monthly": ("month", now.strftime("%Y-%m"))}
-        tokens = self.dbs["tracking"]["api_tokens"]
-
-        def bucket_update(bucket):
-            period_key, current_period = periods[bucket]
-            previous_bytes = {"$ifNull": [f"$usage.{bucket}.bytes", 0]}
-            same_period = {"$eq": [f"$usage.{bucket}.{period_key}", current_period]}
-            return {
-                period_key: {"$literal": current_period},
-                "bytes": {"$add": [{"$cond": [same_period, previous_bytes, 0]}, bytes_delta]},
-            }
-
-        # Roll over and increment in a single update so concurrent reports cannot reset each other.
-        try:
-            await tokens.update_one(
-                {"token": token},
-                [{"$set": {
-                    "usage.total_bytes": {"$add": [{"$ifNull": ["$usage.total_bytes", 0]}, bytes_delta]},
-                    "usage.daily": bucket_update("daily"),
-                    "usage.monthly": bucket_update("monthly"),
-                }}],
-            )
-            return
-        except OperationFailure as e:
-            # MongoDB older than 4.2 has no pipeline updates; count the slower way instead of not at all.
-            if not self._warned_no_pipeline_updates:
-                self._warned_no_pipeline_updates = True
-                LOGGER.warning(f"This MongoDB refused a pipeline update ({e}); usage is counted in separate steps.")
-
-        token_doc = await tokens.find_one({"token": token})
-        if not token_doc:
-            return
-        for bucket, (period_key, current_period) in periods.items():
-            if token_doc.get("usage", {}).get(bucket, {}).get(period_key) != current_period:
-                await tokens.update_one(
-                    {"token": token},
-                    {"$set": {f"usage.{bucket}": {period_key: current_period, "bytes": 0}}},
-                )
-        await tokens.update_one(
-            {"token": token},
-            {"$inc": {"usage.total_bytes": bytes_delta, "usage.daily.bytes": bytes_delta, "usage.monthly.bytes": bytes_delta}},
-        )
-
-    async def update_api_token_limits(self, token: str, daily_limit_gb: float, monthly_limit_gb: float) -> bool:
-        result = await self.dbs["tracking"]["api_tokens"].update_one(
-            {"token": token},
-            {"$set": {
-                "limits": {
-                    "daily_limit_gb": daily_limit_gb if daily_limit_gb else 0,
-                    "monthly_limit_gb": monthly_limit_gb if monthly_limit_gb else 0
-                }
-            }}
-        )
-        return result.modified_count > 0
 
     # Admin / Link Checker Methods
     async def flag_dead_link(self, media_type: str, tmdb_id: int, db_index: int, quality_id: str) -> bool:

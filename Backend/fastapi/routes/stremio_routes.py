@@ -8,18 +8,14 @@ from urllib.parse import quote, unquote
 import PTN
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.templating import Jinja2Templates
-from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import UserNotParticipant
 
 from Backend import __version__, db
 from Backend.helper.database import META_PROJECTION
 from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
-from Backend.config import Telegram
 from Backend.helper.analytics import client_ip_from, record_client
 from Backend.helper import franchise as fr
-from Backend.helper.personal import PERSONAL_TOKEN, addon_url, personal_mode, resolve_token
-from Backend.helper import own_bots
+from Backend.helper.personal import addon_url, resolve_token
 from Backend.helper.cf_stream import cf_enabled, cf_stream_url
 from Backend.helper.encrypt import encode_string
 from Backend.fastapi.themes import get_theme, theme_key
@@ -32,7 +28,6 @@ from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.stream_formatter import format_stream
 from Backend.helper.subtitles import get_subtitles_for, stremio_subtitle_entries
 from Backend.logger import LOGGER
-from Backend.pyrofork.bot import StreamBot, get_streambot_url
 
 router = APIRouter(prefix="/stremio", tags=["Stremio Addon"])
 templates = Jinja2Templates(directory="Backend/fastapi/templates")
@@ -188,70 +183,18 @@ def build_proxy_url(original_url: str) -> str | None:
         return url
     return f"{base}{original_url}"
 
-_membership_cache: dict = {}
-_MEMBERSHIP_TTL = 60
-_MEMBERSHIP_CACHE_MAX = 5000
+# The owner is the only viewer: every title in the library is theirs to watch,
+# whatever visibility it was given when shared installs existed. "Owner only"
+# is still honoured, because a title hidden from the add-on is hidden from the
+# catalogs and the meta and stream answers too - it stays reachable in the
+# panel, the playlists and the WebDAV share.
+def _visible(doc: dict) -> bool:
+    return (doc.get("visibility") or "public") != "owner"
 
 
-# Drop cached membership results for one user or all users
-def invalidate_membership_cache(user_id: int | None = None) -> None:
-    if user_id is None:
-        _membership_cache.clear()
-        return
-    for key in [k for k in _membership_cache if k[1] == user_id]:
-        _membership_cache.pop(key, None)
-
-
-# Effective (mode, allowed_tokens) for a title, honouring per-item overrides
-def _effective_visibility(catalog: dict, item: dict) -> tuple:
-    if item.get("visibility") in ("public", "tokens", "owner"):
-        return item["visibility"], (item.get("allowed_tokens") or [])
-    return (catalog.get("visibility") or "public"), (catalog.get("allowed_tokens") or [])
-
-
-# Whether a token may see content with the given visibility
-def _token_can_view(mode: str, allowed_tokens: list, token_data: Optional[dict] = None) -> bool:
-    # A personal server has one owner and no tokens: everything in the library is
-    # theirs, so owner-only titles are visible instead of hidden (#4)
-    if personal_mode():
-        return True
-    if not token_data:
-        return mode == "public"
-    user_id = token_data.get("user_id")
-    try:
-        if user_id is not None and int(user_id) == int(Telegram.OWNER_ID):
-            return True
-    except (TypeError, ValueError):
-        pass
-    if mode == "owner":
-        return False
-    if mode == "tokens":
-        return token_data.get("token") in (allowed_tokens or [])
-    if SettingsManager.current().subscription:
-        return not token_data.get("subscription_expired")
-    return True
-
-
-# Mongo filter that hides owner-only / restricted titles from a token
-def _visibility_query(token_data: Optional[dict] = None) -> dict:
-    if personal_mode():
-        return {}
-    if not token_data:
-        return {"$or": [
-            {"visibility": {"$exists": False}},
-            {"visibility": "public"},
-        ]}
-    user_id = token_data.get("user_id")
-    try:
-        if user_id is not None and int(user_id) == int(Telegram.OWNER_ID):
-            return {}
-    except (TypeError, ValueError):
-        pass
-    return {"$or": [
-        {"visibility": {"$exists": False}},
-        {"visibility": "public"},
-        {"visibility": "tokens", "allowed_tokens": token_data.get("token")},
-    ]}
+def _visibility_query() -> dict:
+    """Mongo filter for listing queries: the owner-only titles stay out."""
+    return {"visibility": {"$ne": "owner"}}
 
 
 # Hide titles locked to a single catalog from default listings / search
@@ -354,14 +297,12 @@ def _parse_stremio_id(id: str):
     }
 
 
-async def _title_allowed(imdb_id: str = None, token_data: dict = None, kitsu_id: int = None, tmdb_id: int = None, media_type: str = None) -> bool:
+async def _title_allowed(imdb_id: str = None, kitsu_id: int = None, tmdb_id: int = None, media_type: str = None) -> bool:
     doc = await db.get_media_details(
         imdb_id=imdb_id, kitsu_id=kitsu_id, tmdb_id=tmdb_id, media_type=media_type,
-        projection={"visibility": 1, "allowed_tokens": 1},
+        projection={"visibility": 1},
     )
-    if not doc:
-        return True
-    return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], token_data)
+    return _visible(doc) if doc else True
 
 
 # Available catalog genres
@@ -591,14 +532,6 @@ def get_resolution_priority(stream_name: str) -> int:
 
 
 
-# Token document behind a route's {token}, or None when the request carries
-# none. In personal mode there is no stored token: the owner answers, with
-# empty per-token settings (quality filter, own bots, catalog order).
-async def _token_doc(token: str | None) -> Optional[dict]:
-    if token == PERSONAL_TOKEN and personal_mode():
-        return None
-    return await db.get_api_token(token)
-
 # Canonical quality label used by per-token quality filtering
 def stream_res_label(stream_name: str) -> str:
     return {2160: "4K", 1080: "1080p", 720: "720p", 480: "480p", 360: "360p"}.get(
@@ -629,8 +562,8 @@ def library_catalog_names() -> tuple[str, str]:
 FRANCHISE_CATALOG_ID = "franchise"
 
 
-def _may_view(doc: dict, token_data: Optional[dict]) -> bool:
-    return _token_can_view(doc.get("visibility") or "public", doc.get("allowed_tokens") or [], token_data)
+def _may_view(doc: dict) -> bool:
+    return _visible(doc)
 
 
 def _doc_ref(doc: dict) -> tuple:
@@ -654,7 +587,7 @@ async def _addon_franchises(token_data: Optional[dict]) -> list:
     visible = {}
     for doc in docs:
         try:
-            if _may_view(doc, token_data):
+            if _may_view(doc):
                 visible[_doc_ref(doc)] = doc
         except (TypeError, ValueError):
             continue
@@ -755,7 +688,7 @@ async def _franchise_items(franchise_id: str, token_data: Optional[dict]) -> tup
         return None, []
     docs = await fr.load_docs(db, fr.franchise_refs(franchise))
     resolved = fr.resolve_order(franchise, None, docs)
-    items = [item for item in resolved["items"] if _may_view(item["doc"], token_data)]
+    items = [item for item in resolved["items"] if _may_view(item["doc"])]
     return franchise, fr.number_items(items)
 
 
@@ -891,10 +824,7 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
         try:
             custom_catalogs = await db.get_custom_catalogs(slim=True)
             for catalog in custom_catalogs:
-                visible_items = [
-                    i for i in (catalog.get("items") or [])
-                    if _token_can_view(*_effective_visibility(catalog, i), token_data)
-                ]
+                visible_items = [i for i in (catalog.get("items") or []) if _visible(i)]
                 has_movie = any(i.get("media_type") == "movie" for i in visible_items)
                 has_series = any(i.get("media_type") == "tv" for i in visible_items)
                 if not has_movie and not has_series:
@@ -923,9 +853,7 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
         catalogs.extend(_franchise_catalogs(await _addon_franchises(token_data)))
 
         try:
-            order = await db.get_catalog_order()
-            token_order = (token_data.get("config") or {}).get("catalog_order") or []
-            effective = token_order or order
+            effective = await db.get_catalog_order()
             if effective:
                 rank = {k: i for i, k in enumerate(effective)}
 
@@ -934,8 +862,7 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
                     return rank.get(key, rank.get(c.get("id"), len(effective) + 1))
 
                 catalogs.sort(key=_crank)
-            hidden = set((token_data.get("config") or {}).get("hidden_catalogs") or [])
-            hidden |= set(await db.get_hidden_catalogs())
+            hidden = set(await db.get_hidden_catalogs())
             if hidden:
                 catalogs = [
                     c for c in catalogs
@@ -949,29 +876,8 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
     addon_desc = "Streams movies and series from your Telegram."
     addon_version = ADDON_VERSION
 
-    # Show expiry info in the addon: token's own expiry first, else the subscription
-    try:
-        expiry_obj = token_data.get("expires_at")
-        if expiry_obj is None and SettingsManager.current().subscription:
-            user_id = token_data.get("user_id")
-            if user_id:
-                user = await db.get_user(int(user_id))
-                if user and user.get("subscription_status") == "active":
-                    expiry_obj = user.get("subscription_expiry")
-
-        if expiry_obj:
-            expiry_str = expiry_obj.strftime("%d %b %Y").lstrip("0")
-            addon_desc = (
-                f"📅 Access active until {expiry_str}.\n"
-                f"Streams movies and series from your Telegram."
-            )
-            epoch_tag = format(int(expiry_obj.timestamp()) & 0xFFFF, "x")
-            addon_version = f"{ADDON_VERSION}-{epoch_tag}"
-    except Exception:
-        pass
-
     return {
-        "id": f"telegram.media.{token[:8]}",
+        "id": "telegram.media",
         "version": addon_version,
         "name": addon_name,
         "logo": "https://i.postimg.cc/XqWnmDXr/Picsart-25-10-09-08-09-45-867.png",
@@ -989,24 +895,14 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
                 "key": "manifest_url",
                 "title": "Your Addon URL (copy to reinstall)",
                 "type": "text",
-                "default": addon_url(SettingsManager.current().base_url, token)
+                "default": addon_url(SettingsManager.current().base_url)
             }
         ]
     }
 
 
 async def build_nuvio_collection_data(token: str, collection_type: str = "full", token_data: Optional[dict] = None) -> list:
-    addon_id = f"telegram.media.{token[:8]}"
-    
-    if token_data is None and token:
-        try:
-            token_data = await _token_doc(token)
-        except Exception:
-            token_data = None
-
-    # A personal server serves the owner, so every catalog is theirs: one that
-    # holds only owner-only titles still has to appear in the collection.
-    owns_everything = personal_mode()
+    addon_id = "telegram.media"
 
     # Map catalog names to catalog IDs for this token, separated by media type
     catalog_movies_map = {}
@@ -1017,22 +913,10 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     try:
         custom_catalogs = await db.get_custom_catalogs(slim=True)
         for catalog in custom_catalogs:
-            # Check visibility and items
+            # Every item is the owner's, so the catalog itself decides its type
             raw_items = catalog.get("items") or []
-            visible_items = [
-                i for i in raw_items
-                if _token_can_view(*_effective_visibility(catalog, i), token_data)
-            ]
-
-            has_movie = any(i.get("media_type") == "movie" for i in visible_items)
-            has_series = any(i.get("media_type") == "tv" for i in visible_items)
-
-            if owns_everything:
-                # Fall back to the catalog's own items: with every title
-                # visible, this only matters for a catalog whose items the
-                # normal rules hide from a token.
-                has_movie = has_movie or any(i.get("media_type") == "movie" for i in raw_items)
-                has_series = has_series or any(i.get("media_type") == "tv" for i in raw_items)
+            has_movie = any(i.get("media_type") == "movie" for i in raw_items)
+            has_series = any(i.get("media_type") == "tv" for i in raw_items)
 
             cid = f"custom_{catalog.get('_id')}"
             name = (catalog.get("name") or "").lower().strip()
@@ -1856,17 +1740,16 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
             db_media_type = "tv" if media_type == "series" else "movie"
             visible_items = [
                 it for it in (catalog.get("items") or [])
-                if it.get("media_type") == db_media_type
-                and _token_can_view(*_effective_visibility(catalog, it), token_data)
+                if it.get("media_type") == db_media_type and _visible(it)
             ]
             visible_items.sort(key=catalog_sort_key, reverse=True)
             start = (page - 1) * PAGE_SIZE
             items = await db.get_documents(visible_items[start:start + PAGE_SIZE], projection=META_PROJECTION)
-            items = [it for it in items if _token_can_view(it.get("visibility") or "public", it.get("allowed_tokens") or [], token_data)]
+            items = [it for it in items if _visible(it)]
         elif search_query:
             search_results = await db.search_documents(
                 query=search_query, page=page, page_size=PAGE_SIZE,
-                extra_filter=_merge_filters(_visibility_query(token_data), _not_exclusive_clause(allow_searchable=True)),
+                extra_filter=_merge_filters(_visibility_query(), _not_exclusive_clause(allow_searchable=True)),
                 media_type="tv" if media_type == "series" else "movie",
             )
             all_items = search_results.get("results", [])
@@ -1880,7 +1763,7 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
             else:
                 sort_params = [("updated_on", "desc")]
 
-            vis_filter = _merge_filters(_visibility_query(token_data), _not_exclusive_clause())
+            vis_filter = _merge_filters(_visibility_query(), _not_exclusive_clause())
             if media_type == "movie":
                 data = await db.sort_movies(sort_params, page, PAGE_SIZE, genre_filter=genre_filter, extra_filter=vis_filter, projection=META_PROJECTION)
                 items = data.get("movies", [])
@@ -1925,7 +1808,7 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
         fallback_meta = await _cached_external_meta(id, parsed, media_type)
         return {"meta": fallback_meta or {}}
 
-    if not _token_can_view(media.get("visibility") or "public", media.get("allowed_tokens") or [], token_data):
+    if not _visible(media):
         return {"meta": {}}
 
     meta_id = id
@@ -2246,37 +2129,6 @@ async def _global_streams_for(
     return _streams_from_global_results(token, global_results)
 
 
-# Cached check that a user is still in the subscription group (fail-open)
-async def _is_subscription_member(user_id: int) -> bool:
-    group_id = SettingsManager.current().subscription_group_id
-    if not group_id:
-        return True
-
-    cache_key = (group_id, user_id)
-    cached = _membership_cache.get(cache_key)
-    now_ts = time.monotonic()
-    if cached and (now_ts - cached[0]) < _MEMBERSHIP_TTL:
-        return cached[1]
-
-    try:
-        member = await StreamBot.get_chat_member(group_id, user_id)
-        result = member.status not in (ChatMemberStatus.LEFT, ChatMemberStatus.BANNED)
-    except UserNotParticipant:
-        result = False
-    except Exception as e:
-        LOGGER.warning(f"[SUBSCRIPTION] Membership check failed for user {user_id}: {e}")
-        return True
-
-    if len(_membership_cache) >= _MEMBERSHIP_CACHE_MAX:
-        for k in [k for k, v in _membership_cache.items() if (now_ts - v[0]) >= _MEMBERSHIP_TTL]:
-            _membership_cache.pop(k, None)
-        if len(_membership_cache) >= _MEMBERSHIP_CACHE_MAX:
-            _membership_cache.clear()
-
-    _membership_cache[cache_key] = (now_ts, result)
-    return result
-
-
 # Resolve playable streams for a title (Telegram library or Global Search)
 @router.get("/{token}/stream/{media_type}/{id}.json")
 async def get_streams(
@@ -2293,54 +2145,6 @@ async def get_streams(
         client_ip_from(request),
         request.headers.get("user-agent", ""),
     ))
-
-    if token_data.get("subscription_expired"):
-        return {
-            "streams": [
-                {
-                    "name": "🚫 Plan Expired",
-                    "title": "Your plan has expired.\nRenew it from the bot to continue watching.\n\n📖 Need help? Check the README / Setup Guide or contact your admin.",
-                    "url": get_streambot_url()
-                }
-            ]
-        }
-
-    # Subscription users must currently be members of the configured group.
-    # Admin, lifetime and admin-set token-expiry grants skip this check.
-    if (SettingsManager.current().subscription
-            and not token_data.get("is_admin")
-            and not token_data.get("subscription_exempt")
-            and not token_data.get("expires_at")):
-        user_id = token_data.get("user_id")
-        if user_id and not await _is_subscription_member(int(user_id)):
-            return {
-                "streams": [
-                    {
-                        "name": "📢 Join Required",
-                        "title": "First join the channel to stream it.\nThen wait 2 min for verification.\n\n📖 Read the README or contact your bot admin for setup instructions.",
-                        "url": get_streambot_url()
-                    }
-                ]
-            }
-
-    if token_data.get("limit_exceeded"):
-        limit_type = token_data["limit_exceeded"]
-
-        title = (
-            "🚫 Daily Limit Reached – Upgrade Required\n\n📖 Read the README or contact your bot admin to upgrade."
-            if limit_type == "daily"
-            else "🚫 Monthly Limit Reached – Upgrade Required\n\n📖 Read the README or contact your bot admin to upgrade."
-        )
-
-        return {
-            "streams": [
-                {
-                    "name": "Limit Reached",
-                    "title": title,
-                    "url": f"tg://user?id={Telegram.OWNER_ID}"
-                }
-            ]
-        }
 
     if fr.parse_addon_id(id):
         # An episode of a franchise series: answer with the files of the title it comes from
@@ -2366,7 +2170,6 @@ async def get_streams(
 
     if not await _title_allowed(
         imdb_id=imdb_id,
-        token_data=token_data,
         kitsu_id=kitsu_id,
         tmdb_id=tmdb_id,
         media_type=media_type,
@@ -2393,7 +2196,8 @@ async def get_streams(
             "title": media_details.get("title"), "year": media_details.get("release_year"),
             "season": season_num, "episode": episode_num,
         }
-        via = own_bots.stream_via(token_data)
+        # Own-bot streaming was a per-user feature; this server uses its own bots
+        via = None
         for quality in media_details.get("telegram", []):
             if quality.get("id"):
                 filename = quality.get("name", "")
@@ -2486,18 +2290,10 @@ async def get_streams(
         except Exception as e:
             LOGGER.error(f"[GLOBAL SEARCH] stream search failed for {id}: {e}")
 
-    # Per-token quality filter (fall back to all if it would hide everything)
-    config = token_data.get("config") or {}
-    quality_filter = set(config.get("quality_filter") or [])
-    if quality_filter and streams:
-        filtered = [s for s in streams if stream_res_label(s.get("sort_name", s.get("name", ""))) in quality_filter]
-        if filtered:
-            streams = filtered
-
     if not streams:
         return {"streams": []}
 
-    ascending = config.get("quality_sort") == "asc"
+    ascending = False
     if is_combined:
         streams.sort(key=lambda s: s.get("episode_start", 0))
         streams.sort(key=lambda s: s.get("name_key", ""))
@@ -2519,159 +2315,14 @@ async def get_streams(
     return {"streams": streams}
 
 # Configure/install landing page rendered as HTML for a token
+# The install page: the one link this server hands out, and where to paste it.
 @router.get("/{token}/configure")
 async def configure_addon(token: str, request: Request):
-    manifest_url = addon_url(SettingsManager.current().base_url, token)
+    manifest_url = addon_url(SettingsManager.current().base_url)
     web_install_url = f"https://web.stremio.com/#/?addon_manifest={quote(manifest_url, safe='')}"
-
-    token_doc = await _token_doc(token)
-    user_name = "Unknown"
-    expiry_str = "Never"
-    status_color = "#ef4444"
-    status_text = "Unknown"
-
-    def _expired(when):
-        ref = datetime.utcnow()
-        try:
-            if when.tzinfo is not None:
-                ref = datetime.now(timezone.utc)
-        except AttributeError:
-            pass
-        return when < ref
-
-    def _fmt(when):
-        try:
-            return when.strftime("%d %b %Y").lstrip("0")
-        except Exception:
-            return "N/A"
-
-    if token_doc:
-        uid = token_doc.get("user_id")
-        is_admin = bool(token_doc.get("is_admin"))
-        try:
-            is_admin = is_admin or (uid is not None and int(uid) == int(Telegram.OWNER_ID))
-        except (TypeError, ValueError):
-            pass
-
-        user = None
-        if uid:
-            try:
-                user = await db.get_user(int(uid))
-            except Exception:
-                user = None
-        if user:
-            user_name = user.get("first_name") or user.get("username") or f"User {uid}"
-        elif uid:
-            user_name = f"User {uid}"
-
-        token_expiry = token_doc.get("expires_at")
-        if is_admin:
-            status_color, status_text, expiry_str = "#22c55e", "Admin", "Never"
-        elif token_doc.get("subscription_exempt"):
-            status_color, status_text, expiry_str = "#22c55e", "Active", "Never"
-        elif token_expiry is not None:
-            expiry_str = _fmt(token_expiry)
-            if _expired(token_expiry):
-                status_color, status_text = "#ef4444", "Expired"
-            else:
-                status_color, status_text = "#22c55e", "Active"
-        elif SettingsManager.current().subscription:
-            expiry = user.get("subscription_expiry") if user else None
-            if user and user.get("subscription_status") == "active" and expiry and not _expired(expiry):
-                status_color, status_text, expiry_str = "#22c55e", "Active", _fmt(expiry)
-            else:
-                status_color, status_text = "#ef4444", "Expired"
-                expiry_str = _fmt(expiry) if expiry else "N/A"
-        else:
-            status_color, status_text, expiry_str = "#22c55e", "Active", "Never"
-
     return templates.TemplateResponse(request=request, name="stremio_configure.html", context={
         "request": request,
         "theme": get_theme(theme_key(request)),
         "manifest_url": manifest_url,
         "web_install_url": web_install_url,
-        "user_name": user_name,
-        "expiry_str": expiry_str,
-        "status_text": status_text,
-        "status_color": status_color,
     })
-
-
-# Catalogs this token can see, in effective (token or global) order
-async def _addon_catalogs_for_token(token_data: dict) -> list:
-    entries = [
-        {"id": "latest_movies", "name": "Recently Added Movies", "type": "movie"},
-        {"id": "top_movies", "name": "Popular Movies", "type": "movie"},
-        {"id": "latest_series", "name": "Recently Added Series", "type": "series"},
-        {"id": "top_series", "name": "Popular Series", "type": "series"},
-    ]
-    try:
-        for c in await db.get_custom_catalogs(slim=True):
-            items = [i for i in (c.get("items") or []) if _token_can_view(*_effective_visibility(c, i), token_data)]
-            if not items:
-                continue
-            cid, name = f"custom_{c['_id']}", (c.get("name") or "Catalog")
-            if any(i.get("media_type") == "movie" for i in items):
-                entries.append({"id": cid, "name": name, "type": "movie"})
-            if any(i.get("media_type") == "tv" for i in items):
-                entries.append({"id": cid, "name": name, "type": "series"})
-    except Exception:
-        pass
-    for e in entries:
-        e["key"] = f"{e['id']}::{e['type']}"
-    admin_hidden = set(await db.get_hidden_catalogs())
-    entries = [e for e in entries if e["key"] not in admin_hidden and e["id"] not in admin_hidden]
-    order = await db.get_catalog_order()
-    tconf = token_data.get("config") or {}
-    effective = tconf.get("catalog_order") or order
-    if effective:
-        rank = {k: i for i, k in enumerate(effective)}
-        entries.sort(key=lambda e: rank.get(e["key"], rank.get(e["id"], len(effective) + 1)))
-    return entries
-
-
-# Read this token's addon config + catalog list (public, used by configure page)
-@router.get("/{token}/addon-config")
-async def get_addon_config(token: str):
-    doc = await _token_doc(token)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Invalid token")
-    return {"config": doc.get("config") or {}, "catalogs": await _addon_catalogs_for_token(doc), "own_bots": own_bots.addon_view(doc)}
-
-
-# Persist this token's addon config (public, used by configure page)
-@router.post("/{token}/addon-config")
-async def save_addon_config(token: str, payload: dict):
-    doc = await _token_doc(token)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Invalid token")
-    valid_q = {"480p", "720p", "1080p", "4K"}
-    config = {
-        "quality_sort": "asc" if payload.get("quality_sort") == "asc" else "desc",
-        "quality_filter": [q for q in (payload.get("quality_filter") or []) if q in valid_q],
-        "hidden_catalogs": [str(x) for x in (payload.get("hidden_catalogs") or [])],
-        "catalog_order": [str(x) for x in (payload.get("catalog_order") or [])],
-        "stream_via": payload.get("stream_via") if payload.get("stream_via") in own_bots.STREAM_VIA else "bots",
-    }
-    await db.set_token_config(token, config)
-    return {"ok": True, "config": config}
-
-
-@router.post("/{token}/own-bots")
-async def save_own_bots(token: str, payload: dict):
-    doc = await _token_doc(token)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Invalid token")
-    try:
-        return await own_bots.verify(doc, payload.get("channel"), payload.get("keep") or [], payload.get("add") or [])
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.delete("/{token}/own-bots")
-async def delete_own_bots(token: str):
-    doc = await _token_doc(token)
-    if not doc:
-        raise HTTPException(status_code=404, detail="Invalid token")
-    await own_bots.disable(doc)
-    return {"ok": True}

@@ -266,7 +266,7 @@ def has_video_extension(filename: str) -> bool:
 
 # Bot commands (stats, log and restart moved to the web app)
 commands = [
-    BotCommand("start", "Get your addon link"),
+    BotCommand("start", "Get the addon link for this library"),
     BotCommand("scan_files", "Index a message range, e.g. /scan_files 100-200"),
     BotCommand("resolve_nyaa", "Index batch-release files using a nyaa.si link"),
     BotCommand("tidy", "Remove dead streams and empty entries"),

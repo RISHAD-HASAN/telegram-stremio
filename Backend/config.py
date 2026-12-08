@@ -30,12 +30,6 @@ class Telegram:
     PORT     = _int_env("PORT", 8000)
     OWNER_ID = _int_env("OWNER_ID")
 
-    # Personal installation: no access tokens and no sharing. Every route that
-    # used to take a token serves the owner instead, and the token, plan and
-    # request pages are not served. Turn it off to get the token behaviour back
-    # (the tokens in the database are kept either way).
-    PERSONAL = getenv("PERSONAL", "false").lower() == "true"
-
     # Read/Write via SettingsManager
     REPLACE_MODE                  = getenv("REPLACE_MODE", "false").lower() == "true"
     DUPLICATE_PROTECTION          = getenv("DUPLICATE_PROTECTION", "true").lower() == "true"
@@ -48,9 +42,6 @@ class Telegram:
     UPSTREAM_BRANCH               = getenv("UPSTREAM_BRANCH", "")
     ADMIN_USERNAME                = getenv("ADMIN_USERNAME", "admin")
     ADMIN_PASSWORD                = getenv("ADMIN_PASSWORD", "admin")
-    SUBSCRIPTION                  = getenv("SUBSCRIPTION", "false").lower() == "true"
-    SUBSCRIPTION_GROUP_ID         = _int_env("SUBSCRIPTION_GROUP_ID")
-    APPROVER_IDS                  = [int(x.strip()) for x in (getenv("APPROVER_IDS") or "").split(",") if x.strip().isdigit()]
     HTTP_PROXY_URL                = getenv("HTTP_Proxy_URL", "")
     SHOW_PROXY_AND_NON_PROXY_BOTH = getenv("SHOW_ProxyAndNonProxyBoth", "false").lower() == "true"
 

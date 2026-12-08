@@ -8,7 +8,7 @@ from Backend import db
 from Backend.helper.encrypt import encode_string
 from Backend.helper.nfo_generator import episode_nfo, movie_nfo, season_nfo, tvshow_nfo
 from Backend.helper.settings_manager import SettingsManager
-from Backend.helper.personal import addon_token, personal_mode
+from Backend.helper.personal import addon_token
 from Backend.logger import LOGGER
 
 
@@ -24,19 +24,8 @@ def _sanitize_path_name(name: str) -> str:
 
 
 async def _resolve_api_token(token: Optional[str] = None) -> str:
-    """Ensure a valid API token is used for stream URLs."""
-    if token and str(token).strip():
-        return str(token).strip()
-    # Personal servers have no tokens: their links say "me"
-    if personal_mode():
-        return addon_token()
-    try:
-        tokens = await db.get_all_api_tokens()
-        if tokens:
-            return tokens[0].get("token") or "default"
-    except Exception:
-        pass
-    return "default"
+    """The token segment of the stream URLs written into the library."""
+    return str(token).strip() if token and str(token).strip() else addon_token()
 
 
 async def generate_jellyfin_tree(token: Optional[str] = None, include_nfos: bool = True) -> List[Tuple[str, str]]:

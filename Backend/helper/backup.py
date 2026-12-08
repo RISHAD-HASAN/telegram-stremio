@@ -17,8 +17,6 @@ _SETTINGS_EXCLUDE = {"admin_password", "session_secret"}
 # backup section -> tracking collection
 _COLLECTIONS = {
     "custom_catalogs": "custom_catalogs",
-    "subscription_plans": "sub_plans",
-    "tokens": "api_tokens",
 }
 
 _ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")

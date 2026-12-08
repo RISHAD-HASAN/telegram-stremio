@@ -14,7 +14,6 @@ from Backend.helper.auto_catalog import start_single_media_catalog_sync
 from Backend.helper.encrypt import encode_string
 from Backend.helper.gap_filler import is_repost
 from Backend.helper.manual_add import parse_tg_range_spec, resolve_telegram_message, stamp_caption_with_id
-from Backend.helper.requests_manager import auto_fulfill
 from Backend.helper.metadata import extract_default_id, metadata
 from Backend.helper.metadata.parse import quality_hint_from_media
 from Backend.helper.pyro import apply_video_thumb_to_metadata, clean_filename, finalize_media_name, get_readable_file_size, resolve_video_thumb_url
@@ -98,11 +97,6 @@ async def process_file():
                 media_type=metadata_info.get("media_type"),
             )
             announce_new_media(metadata_info)
-            create_task(auto_fulfill(
-                tmdb_id=metadata_info.get("tmdb_id"),
-                imdb_id=metadata_info.get("imdb_id"),
-                media_type=metadata_info.get("media_type"),
-            ))
             try:
                 from Backend.helper.auto_sync import schedule_auto_sync
                 schedule_auto_sync(delay_seconds=4.0)

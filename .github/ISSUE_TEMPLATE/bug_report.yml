@@ -1,0 +1,79 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Never paste bot tokens, API hashes, database URIs,
+        session files or channel IDs — replace them before posting.
+        Security problems go through SECURITY.md, not the issue tracker.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: First line of the log, or the version shown in the dashboard.
+      placeholder: "Telegram Stremio v-5.3.5"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation
+      options:
+        - Python, local
+        - Docker / docker compose
+        - Hosting platform (Heroku, Render, …)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and Python version
+      placeholder: "Windows 11, Python 3.12 / Ubuntu 24.04, Python 3.13"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+
+  - type: input
+    id: player
+    attributes:
+      label: Player
+      description: Only for playback and streaming problems.
+      placeholder: "Stremio 4.x, Nuvio, mpv, VLC, Infuse, …"
+
+  - type: textarea
+    id: filename
+    attributes:
+      label: File name or caption
+      description: For indexing and matching problems this matters more than anything else. Invented titles are fine.
+      render: text
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant lines. Remove tokens, URIs and channel IDs first.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: The log shows no missing package, missing setting or unreachable database at start-up.
+        - label: I removed credentials, URIs and channel IDs from this report.
+        - label: This is not a security problem (those go through SECURITY.md).

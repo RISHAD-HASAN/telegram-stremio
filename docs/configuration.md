@@ -92,9 +92,8 @@ channel, which needs delete rights for the bot. A file that is not better is
 not indexed. Files in a different resolution are kept side by side. With
 Replace Mode off, all files are kept and *Duplicate Protection* skips exact
 duplicates. *Hide Catalog* removes the automatic catalogs from the addon.
-*Show Tokens, Plans and Requests* hides those three pages; it follows
-`PERSONAL` unless it is set explicitly, and it is the only way to bring them
-back on a personal server.
+*Hide Shared Pages* hides the Tokens, Plans and Requests pages; it follows
+`PERSONAL` unless it is set explicitly.
 
 **Admin Authentication.** Username, password and session secret of the web
 panel. The password is stored as a PBKDF2 hash.

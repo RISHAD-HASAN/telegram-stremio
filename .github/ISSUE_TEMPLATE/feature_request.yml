@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest a change in behaviour or a new capability
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What is awkward or impossible today, and for whom.
+      placeholder: "When a batch release has two audio tracks, …"
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+      description: A setting, a bot command, a change in how a file name is read? Sketches are fine.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+      description: An existing workaround, a playlist edit, a rename, another tool.
+
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This would change existing settings, URLs, bot commands or the database layout (please describe how in the idea above).
+        - label: This is about the web panel.
+        - label: This is about how file names are read or matched.
+        - label: This is about streaming performance.

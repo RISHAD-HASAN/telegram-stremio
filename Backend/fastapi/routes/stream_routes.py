@@ -396,6 +396,21 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
     )
 
 
+# How the parts of the file behind a byte range line up with Telegram's chunk
+# grid: the read starts at the chunk boundary below `start`, the first chunk is
+# cut at `first_part_cut`, the last one after `last_part_cut` bytes, and the
+# read covers `part_count` chunks. Kept in one place so the two streamers that
+# need it cannot drift apart.
+def range_to_chunk_args(start: int, end: int, chunk_size: int = 1024 * 1024) -> dict:
+    offset = (start // chunk_size) * chunk_size
+    return {
+        "offset": offset,
+        "first_part_cut": start - offset,
+        "last_part_cut": (end % chunk_size) + 1,
+        "part_count": (end - offset) // chunk_size + 1,
+    }
+
+
 # Stream a single Telegram file, with optional multi-client parallelism
 async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
     index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
@@ -404,10 +419,11 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
     chunk_size = 1024 * 1024
-    offset = start - (start % chunk_size)
-    first_part_cut = start - offset
-    last_part_cut = (end % chunk_size) + 1
-    part_count = (end - offset) // chunk_size + 1
+    chunk_args = range_to_chunk_args(start, end, chunk_size)
+    offset = chunk_args["offset"]
+    first_part_cut = chunk_args["first_part_cut"]
+    last_part_cut = chunk_args["last_part_cut"]
+    part_count = chunk_args["part_count"]
     file_name, mime_type = _resolve_filename_mime(file_id)
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
     if request.method == "HEAD":
@@ -546,10 +562,11 @@ async def global_media_streamer(request: Request, chat_id: int, msg_id: int, tok
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
     chunk_size = 1024 * 1024
-    offset = start - (start % chunk_size)
-    first_part_cut = start - offset
-    last_part_cut = (end % chunk_size) + 1
-    part_count = (end - offset) // chunk_size + 1
+    chunk_args = range_to_chunk_args(start, end, chunk_size)
+    offset = chunk_args["offset"]
+    first_part_cut = chunk_args["first_part_cut"]
+    last_part_cut = chunk_args["last_part_cut"]
+    part_count = chunk_args["part_count"]
     stream_id = secrets.token_hex(8)
 
     file_name, mime_type = _resolve_filename_mime(file_id)

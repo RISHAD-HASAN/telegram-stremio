@@ -3059,7 +3059,12 @@ async def playlist_stream_lines(stream: dict, token: str, base_url: str, sub_ent
         if not p_chat or not p_msg:
             continue
         p_num = p.get("part_number") or p.get("part") or (p_idx + 1)
-        p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
+        try:
+            p_id = await encode_string({"chat_id": int(p_chat), "msg_id": int(p_msg)})
+        except (TypeError, ValueError) as exc:
+            # A stored part that names no real message: leave it out, keep the rest
+            LOGGER.warning(f"[M3U EXPORT] skipped part {p_num} of {total_p}: {exc}")
+            continue
         lines.extend(block(f" (Part {p_num}/{total_p})", f"{base_url}/dl/{token}/{p_id}/video.mkv"))
     return lines
 
@@ -3151,7 +3156,8 @@ async def export_m3u_playlist_api(
                     quality_str = best_stream.get("quality", "HD")
                     name_extra = f" [{quality_str}]" if quality_str else ""
 
-                    def describe(part, name_extra=name_extra):
+                    def describe(part, name_extra=name_extra, attributes=attributes,
+                                 s_num=s_num, ep_tag_str=ep_tag_str, ep_title=ep_title):
                         return attributes, f"{show_title} - S{s_num:02d}E{ep_tag_str} - {ep_title}{part}{name_extra}"
 
                     lines.extend(await playlist_stream_lines(best_stream, token, base_url, sub_entries, describe))

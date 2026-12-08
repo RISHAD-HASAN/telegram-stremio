@@ -7,6 +7,7 @@ from fastapi.templating import Jinja2Templates
 
 from Backend import StartTime, __version__, db
 from Backend.fastapi.security.credentials import get_current_user, is_authenticated, require_auth, revoke_session, verify_credentials
+from Backend.helper.personal import hide_shared_pages
 from Backend.fastapi.themes import get_all_themes, get_theme, theme_key
 from Backend.helper.analytics import client_ip_from, get_activity_overview
 from Backend.helper.bounded import BoundedDict
@@ -30,6 +31,8 @@ def _base_context(request: Request) -> dict:
         "theme": get_theme(theme_name),
         "themes": get_all_themes(),
         "current_theme": theme_name,
+        # Personal servers do not serve the token, plan and request pages
+        "shared_pages_hidden": hide_shared_pages(),
     }
 
 

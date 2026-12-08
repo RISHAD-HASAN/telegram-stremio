@@ -2421,7 +2421,7 @@ async def get_streams(
                 def add(suffix, url, proxied=False, *, stream_name=stream_name, stream_title=stream_title,
                         filename=filename, size_bytes=size_bytes, combined=combined,
                         episode_start=episode_start, name_key=name_key, sort_name=sort_name,
-                        quality=quality, fmt_meta=fmt_meta):
+                        quality=quality, fmt_meta=fmt_meta, quality_str=quality_str):
                     name, title = stream_name, stream_title
                     custom = format_stream(
                         SettingsManager.current(), filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,

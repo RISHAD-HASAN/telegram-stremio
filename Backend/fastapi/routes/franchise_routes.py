@@ -367,6 +367,7 @@ async def export_franchise_m3u_api(
     group = _attribute(name)
     width = max(3, len(str(len(items))))
     fallbacks = 0
+    written = 0
     for position, item in enumerate(items, start=1):
         doc, record = item["doc"], item["record"]
         stream, matched = _stream_for(fr.live_streams(record), quality)
@@ -406,6 +407,7 @@ async def export_franchise_m3u_api(
                 )
 
         lines.extend(await playlist_stream_lines(stream, token, base_url, sub_entries, describe))
+        written += 1
 
     if quality and fallbacks:
         lines.insert(3, (
@@ -418,5 +420,5 @@ async def export_franchise_m3u_api(
     response = playlist_response(lines, filename_out)
     response.headers["X-Franchise-Order"] = resolved["used"]
     response.headers["X-Franchise-Approximate"] = "1" if resolved["approximate"] else "0"
-    response.headers["X-Franchise-Items"] = str(len(items))
+    response.headers["X-Franchise-Items"] = str(written)
     return response

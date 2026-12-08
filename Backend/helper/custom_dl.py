@@ -73,8 +73,10 @@ async def _cleanup_stale_streams():
                         entry["end_ts"] = now
                         RECENT_STREAMS.appendleft(entry)
                         idx = entry.get("client_index")
+                        # A client can be stopped while one of its streams is being
+                        # retired, and then its entry in work_loads is already gone
                         if entry.pop("load_held", False) and idx in work_loads:
-                            work_loads[idx] = max(0, work_loads[idx] - 1)
+                            work_loads[idx] = max(0, work_loads.get(idx, 0) - 1)
                 except Exception:
                     pass
         except Exception:
@@ -421,7 +423,9 @@ class ByteStreamer:
             stream_entry["last_ts"] = time.time()
             if report_playback:
                 ACTIVE_STREAMS[stream_id] = stream_entry
-            work_loads[client_index] += 1
+            # A client stopped between being chosen and this stream starting has no
+            # entry left; counting it must not end the stream before it begins
+            work_loads[client_index] = work_loads.get(client_index, 0) + 1
             producer_task = asyncio.create_task(producer())
             current_part_idx = 1
             _disconnect_check_counter = 0

@@ -146,7 +146,13 @@ async def lookup_ip(ip: str) -> dict:
 async def _record(token: str, name: str, ip: str, user_agent: str, is_client: bool) -> None:
     if not token:
         return
-    coll = db.dbs["tracking"]["user_activity"]
+    # Called from a background task while the database is still opening (or
+    # after it closed, or without a tracking database at all): presence is
+    # telemetry, so a missing collection must not raise in an unsupervised task.
+    tracking = db.dbs.get("tracking") if hasattr(db.dbs, "get") else None
+    if not tracking:
+        return
+    coll = tracking["user_activity"]
     setf = {"last_active": datetime.utcnow(), "ip": ip or ""}
     # Only the addon-protocol request carries a trustworthy app/device UA.
     if is_client:

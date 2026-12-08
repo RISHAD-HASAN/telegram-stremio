@@ -64,8 +64,8 @@ async def apply_report(member: str, client_index, dc, streams: list) -> None:
                 },
             }
             ACTIVE_STREAMS[sid] = entry
-            if client_index in work_loads:
-                work_loads[client_index] += 1
+            if client_index is not None:
+                work_loads[client_index] = work_loads.get(client_index, 0) + 1
         elapsed = last_ts - entry["last_ts"]
         if elapsed > 0:
             entry["instant_mbps"] = (total - entry["total_bytes"]) / MIB / elapsed
@@ -91,7 +91,7 @@ def _finish(sid: str, entry: dict) -> None:
     })
     idx = entry.get("client_index")
     if idx in work_loads:
-        work_loads[idx] = max(0, work_loads[idx] - 1)
+        work_loads[idx] = max(0, work_loads.get(idx, 0) - 1)
         prev = client_avg_mbps.get(idx, 0.0)
         client_avg_mbps[idx] = entry["avg_mbps"] if prev == 0.0 else 0.5 * prev + 0.5 * entry["avg_mbps"]
     RECENT_STREAMS.appendleft(entry)

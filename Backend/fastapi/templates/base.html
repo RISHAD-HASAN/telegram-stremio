@@ -3,9 +3,6 @@
 {%- set nav = [
     ('/', 'Home', 'fa-house', '/'),
     ('/media/manage', 'Media', 'fa-clapperboard', '/media'),
-    ('/catalogs', 'Catalogs', 'fa-layer-group', '/catalogs'),
-    ('/admin/dashboard', 'Admin', 'fa-chart-simple', '/admin/dashboard'),
-    ('/franchises', 'Franchises', 'fa-diagram-project', '/franchises'),
 ] -%}
 {%- set _ = nav.extend([
     ('/admin/tools', 'Tools', 'fa-screwdriver-wrench', '/admin/tools'),
@@ -19,6 +16,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>{% block title %}Telegram Stremio{% endblock %}</title>
+<meta name="description" content="{% block meta_description %}Telegram Stremio — index your Telegram channel files and stream them to Stremio, Nuvio and mpv.{% endblock %}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Telegram Stremio">
+<meta property="og:title" content="{{ self.title()|striptags|trim|e }}">
+<meta property="og:description" content="{{ self.meta_description()|striptags|trim|e }}">
+<meta property="og:url" content="{{ request.url.scheme }}://{{ request.url.netloc }}{{ request.url.path }}">
+<meta property="og:image" content="{{ request.url.scheme }}://{{ request.url.netloc }}/static/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Telegram Stremio — your Telegram channels, as a Stremio addon">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ self.title()|striptags|trim|e }}">
+<meta name="twitter:description" content="{{ self.meta_description()|striptags|trim|e }}">
+<meta name="twitter:image" content="{{ request.url.scheme }}://{{ request.url.netloc }}/static/og-image.png">
 
 <link rel="icon" type="image/svg+xml" href="/pwa-icon.svg">
 <link rel="apple-touch-icon" href="/pwa-icon.svg">
@@ -50,7 +61,7 @@
     --text-sec: {{ t.colors.text_secondary }};
     --danger: {{ t.colors.danger }};
     --ok: {{ t.colors.ok }};
-    --warn: {{ '#D9A63A' if key == 'ink' else ('#A15C07' if key == 'paper' else '#D6B370') }};
+    --warn: {{ '#D9A63A' if key == 'ink' else ('#945506' if key == 'paper' else '#D6B370') }};
     --info: {{ '#7FA7D9' if key == 'ink' else ('#2F5F9E' if key == 'paper' else '#8FA9C9') }};
     --primary-rgb: {{ rgb(t.colors.primary) }};
     --on-primary-rgb: {{ rgb(t.colors.on_primary) }};
@@ -62,9 +73,10 @@
     --text-sec-rgb: {{ rgb(t.colors.text_secondary) }};
     --danger-rgb: {{ rgb(t.colors.danger) }};
     --ok-rgb: {{ rgb(t.colors.ok) }};
-    --warn-rgb: {{ '217 166 58' if key == 'ink' else ('161 92 7' if key == 'paper' else '214 179 112') }};
+    --warn-rgb: {{ '217 166 58' if key == 'ink' else ('148 85 6' if key == 'paper' else '214 179 112') }};
     --info-rgb: {{ '127 167 217' if key == 'ink' else ('47 95 158' if key == 'paper' else '143 169 201') }};
     --scrim: {{ 'rgba(0,0,0,.6)' if t.is_dark else 'rgba(29,27,24,.35)' }};
+    --shadow-rgb: {{ '12 10 6' if key == 'ink' else ('74 58 38' if key == 'paper' else '0 0 0') }}; /* shadow tinted to the theme, not flat black */
 }
 {% endfor %}
 :root {
@@ -80,10 +92,10 @@
     --radius: 20px;
     --radius-sm: 14px;
     --ease: cubic-bezier(.2, .8, .2, 1);
-    --spring: cubic-bezier(.34, 1.4, .5, 1);
+    --spring: cubic-bezier(.22, 1, .36, 1); /* smooth ease-out, no overshoot */
     --rail: 88px;
     --shadow-soft: none;
-    --shadow-strong: 0 18px 48px rgba(0,0,0,.28);
+    --shadow-strong: 0 18px 48px rgb(var(--shadow-rgb) / .28);
 }
 
 @view-transition { navigation: auto; }
@@ -95,7 +107,7 @@ html { scroll-behavior: auto; -webkit-tap-highlight-color: transparent; text-siz
 html, body { max-width: 100%; overflow-x: clip; }
 body {
     margin: 0;
-    font-family: 'Space Grotesk', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-family: 'Space Grotesk', 'Space Grotesk Fallback', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
     font-size: 15px;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
@@ -107,8 +119,12 @@ body {
 }
 img { max-width: 100%; }
 code, pre, kbd, .font-mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+code, pre, kbd, .font-mono, table { font-variant-numeric: tabular-nums slashed-zero; }
 h1, h2, h3, h4 { letter-spacing: -0.015em; }
-.tabular { font-variant-numeric: tabular-nums; }
+/* Metric-matched local fallback so text does not reflow when Space Grotesk swaps in */
+@font-face { font-family: 'Space Grotesk Fallback'; src: local('Arial'), local('Liberation Sans'); size-adjust: 105%; }
+.tabular { font-variant-numeric: tabular-nums slashed-zero; }
+blockquote, q { hanging-punctuation: first last; }
 ::selection { background: color-mix(in srgb, var(--primary) 32%, transparent); color: var(--text); }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
@@ -118,8 +134,9 @@ h1, h2, h3, h4 { letter-spacing: -0.015em; }
 *::-webkit-scrollbar-thumb:hover { background: var(--text-sec); background-clip: padding-box; }
 
 input, select, textarea, button { font-family: inherit; }
+button { white-space: nowrap; } /* labels stay on one line; stacked-label buttons opt out (e.g. .bk-btn in settings) */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), select, textarea { color: var(--text); }
-input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--text-sec) 80%, transparent); opacity: 1; }
+input::placeholder, textarea::placeholder { color: var(--text-sec); opacity: 1; }
 input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 select:not([multiple]):not([size]) {
     -webkit-appearance: none;
@@ -194,7 +211,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
     transition: border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
 .field:hover { border-color: var(--hairline-strong); }
-.field:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+.field:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+.field:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 .label-caps {
     font-size: .72rem;
@@ -216,7 +234,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .seg > a, .seg > button { display: inline-flex; align-items: center; gap: .45rem; padding: .45rem .95rem; border-radius: 9999px; font-size: .88rem; color: var(--text-sec); text-decoration: none; white-space: nowrap; transition: background-color .2s var(--ease), color .2s var(--ease); }
 .seg > a:hover, .seg > button:hover { color: var(--text); }
 .seg > [aria-selected="true"], .seg > .active { background: var(--card-high); color: var(--primary); }
-.chip-toggle { display: inline-flex; align-items: center; gap: .45rem; padding: .5rem .95rem; border-radius: 9999px; font-size: .88rem; color: var(--text-sec); border: 1px solid var(--border); cursor: pointer; user-select: none; transition: all .18s var(--ease); }
+.chip-toggle { display: inline-flex; align-items: center; gap: .45rem; padding: .5rem .95rem; border-radius: 9999px; font-size: .88rem; color: var(--text-sec); border: 1px solid var(--border); cursor: pointer; user-select: none; transition: background-color .18s var(--ease), border-color .18s var(--ease), color .18s var(--ease); }
 .chip-toggle:hover { color: var(--text); }
 .chip-toggle:has(input:checked) { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 50%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 .pg-btn { min-width: 2.4rem; height: 2.4rem; padding: 0 .85rem; border-radius: 9999px; font-size: .88rem; color: var(--text); border: 1px solid var(--border); background: transparent; transition: background-color .15s var(--ease); }
@@ -229,13 +247,13 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 #nav-progress.run { opacity: 1; animation: nav-progress 8s cubic-bezier(.08,.75,.2,1) forwards; }
 @keyframes nav-progress { 0% { width: 0; } 6% { width: 35%; } 30% { width: 65%; } 100% { width: 92%; } }
 
-#cmdk, #keys { padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); color: var(--text); box-shadow: var(--shadow-strong); width: min(640px, calc(100vw - 32px)); max-height: min(560px, calc(100dvh - 120px)); margin: 12vh auto auto; overflow: hidden; }
+#cmdk, #keys { padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); color: var(--text); box-shadow: var(--shadow-strong); width: min(640px, calc(100% - 32px)); max-height: min(560px, calc(100dvh - 120px)); margin: 12vh auto auto; overflow: hidden; }
 #cmdk[open], #keys[open] { display: flex; flex-direction: column; animation: cmdk-in .18s var(--ease); }
 #cmdk::backdrop, #keys::backdrop { background: var(--scrim); }
 @keyframes cmdk-in { from { opacity: 0; transform: translateY(-6px) scale(.985); } to { opacity: 1; transform: none; } }
 .cmdk-head { display: flex; align-items: center; gap: .75rem; padding: .9rem 1.1rem; border-bottom: 1px solid var(--border); }
 .cmdk-head i { color: var(--text-sec); }
-.cmdk-head input { flex: 1; min-width: 0; background: none; border: 0; outline: none; font-size: 1rem; color: var(--text); }
+.cmdk-head input { flex: 1; min-width: 0; background: none; border: 0; font-size: 1rem; color: var(--text); }
 .cmdk-list { overflow-y: auto; padding: .4rem; overscroll-behavior: contain; }
 .cmdk-group { padding: .65rem .75rem .3rem; font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; color: var(--text-sec); }
 .cmdk-item { display: flex; align-items: center; gap: .75rem; width: 100%; padding: .55rem .75rem; border: 0; border-radius: 12px; background: none; color: var(--text); text-align: left; font-size: .92rem; cursor: pointer; }
@@ -249,7 +267,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .cmdk-foot { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: .6rem 1.1rem; border-top: 1px solid var(--border); font-size: .76rem; color: var(--text-sec); }
 kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.4rem; padding: 0 .35rem; border-radius: 6px; border: 1px solid var(--border); border-bottom-width: 2px; background: var(--bg); color: var(--text-sec); font: 500 .72rem/1 'Space Grotesk', ui-sans-serif, system-ui, sans-serif; }
 .keys-body { overflow-y: auto; padding: .5rem 1.1rem 1.1rem; }
-#cmdk:focus-visible, #keys:focus-visible, .keys-body:focus-visible, .cmdk-list:focus-visible { outline: none; }
+#cmdk:focus-visible, #keys:focus-visible, .keys-body:focus-visible, .cmdk-list:focus-visible { outline-offset: -2px; }
 .keys-body h3 { font-size: .7rem; letter-spacing: .1em; text-transform: uppercase; color: var(--text-sec); margin: .9rem 0 .4rem; font-weight: 500; }
 .keys-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .4rem 0; font-size: .9rem; border-bottom: 1px solid var(--border); }
 .keys-row:last-child { border-bottom: 0; }
@@ -257,8 +275,7 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
 .rail-search .ico { border: 1px solid var(--border); }
 @media (max-width: 767.98px) { #cmdk { margin-top: 10vh; } }
 
-.page-in { animation: page-in .32s var(--ease); }
-@keyframes page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* Page changes cross-fade once, via the view-transition on root above -- no second entrance animation stacked on top. */
 
 #rail {
     position: fixed;
@@ -329,7 +346,7 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
     border-radius: 9999px;
     background: var(--card-high);
     border: 1px solid var(--border);
-    box-shadow: 0 10px 30px rgba(0,0,0,{{ '.45' if theme.is_dark else '.12' }});
+    box-shadow: 0 10px 30px rgb(var(--shadow-rgb) / {{ '.45' if theme.is_dark else '.12' }});
 }
 .dock-row { position: relative; display: grid; grid-template-columns: repeat({{ dock_count + 1 }}, minmax(0, 1fr)); height: 52px; }
 .dock-pill { position: absolute; top: 0; bottom: 0; left: 0; width: calc(100% / {{ dock_count + 1 }}); border-radius: 9999px; background: color-mix(in srgb, var(--primary) 18%, transparent); transition: transform .42s var(--spring); pointer-events: none; }
@@ -412,7 +429,7 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
     align-items: flex-start;
     gap: .7rem;
     width: 340px;
-    max-width: calc(100vw - 32px);
+    max-width: calc(100% - 32px);
     padding: .8rem 1rem;
     border-radius: 16px;
     background: var(--card-high);
@@ -444,6 +461,7 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
 @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+    ::view-transition-old(root), ::view-transition-new(root), ::view-transition-group(*) { animation: none !important; }
 }
 </style>
 
@@ -456,7 +474,7 @@ kbd.k { display: inline-grid; place-items: center; min-width: 1.4rem; height: 1.
         theme: {
             extend: {
                 fontFamily: {
-                    sans: ['"Space Grotesk"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+                    sans: ['"Space Grotesk"', '"Space Grotesk Fallback"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
                     mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace']
                 },
                 colors: {
@@ -577,7 +595,7 @@ if (!navigator.clipboard) Object.defineProperty(navigator, 'clipboard', { value:
 {% endif %}
 
 <div class="shell">
-    <main class="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 {{ 'pt-5 md:pt-10 pb-32 md:pb-14' if current_user else 'py-8' }} page-in">
+    <main class="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-10 {{ 'pt-5 md:pt-10 pb-32 md:pb-14' if current_user else 'py-8' }}">
         {% if current_user %}
         <div id="update-banner" hidden>
             <span class="grid place-items-center w-9 h-9 shrink-0 rounded-full bg-primary text-on-primary"><i class="fa-solid fa-arrow-up text-sm"></i></span>
@@ -746,23 +764,6 @@ document.getElementById('theme-cycle')?.addEventListener('click', () => {
     setInterval(check, 60000);
 })();
 
-(function versionBanner() {
-    const banner = document.getElementById('update-banner');
-    async function check() {
-        try {
-            const res = await fetch('/api/admin/version');
-            if (!res.ok) return;
-            const d = (await res.json()).data || {};
-            if (d.update_available && d.latest) {
-                document.getElementById('update-latest').textContent = d.latest;
-                document.getElementById('update-current').textContent = d.current || '';
-                banner.hidden = false;
-            } else banner.hidden = true;
-        } catch (e) {}
-    }
-    check();
-    setInterval(check, 3600000);
-})();
 {% endif %}
 
 (function keyboard() {
@@ -771,7 +772,7 @@ document.getElementById('theme-cycle')?.addEventListener('click', () => {
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
     const MOD = isMac ? '⌘' : 'Ctrl';
     const kbd = keys => keys.map(k => `<kbd class="k">${k}</kbd>`).join('');
-    const GO = { h: '/', m: '/media/manage', c: '/catalogs', a: '/admin/dashboard', f: '/franchises', o: '/admin/tools', s: '/admin/settings' };
+    const GO = { h: '/', m: '/media/manage', o: '/admin/tools', s: '/admin/settings' };
     const PAGES = [...document.querySelectorAll('#rail .rail-nav .rail-item')].map(a => ({
         label: a.textContent.trim(), href: a.getAttribute('href'), icon: a.querySelector('i').className,
         key: Object.keys(GO).find(k => GO[k] === a.getAttribute('href'))
@@ -810,7 +811,7 @@ document.getElementById('theme-cycle')?.addEventListener('click', () => {
         list.innerHTML = items.map((it, i) => {
             const head = it.group !== last ? `<div class="cmdk-group">${it.group}</div>` : '';
             last = it.group;
-            const lead = it.img !== undefined ? (it.img ? `<img src="${escapeHtml(it.img)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : '<img alt="">') : `<i class="${it.icon}"></i>`;
+            const lead = it.img !== undefined ? (it.img ? `<img src="${escapeHtml(it.img)}" alt="" width="28" height="42" loading="lazy" onerror="this.style.visibility='hidden'">` : '<img alt="" width="28" height="42">') : `<i class="${it.icon}"></i>`;
             return `${head}<button type="button" class="cmdk-item" role="option" data-i="${i}" aria-selected="${i === sel}">${lead}<span class="t">${escapeHtml(it.label)}${it.sub ? `<small>${escapeHtml(it.sub)}</small>` : ''}</span>${it.hint || ''}</button>`;
         }).join('');
         list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });

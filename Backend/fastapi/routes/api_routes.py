@@ -4,8 +4,7 @@ import os
 import random
 import re
 import secrets
-import shutil
-import sys
+import signal
 from time import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote
@@ -19,16 +18,11 @@ from pyrogram.types import ChatPrivileges
 import Backend
 from Backend import StartTime, __version__, db
 from Backend.fastapi.routes.stream_routes import _streamer_by_client
+from Backend.config import Telegram
 from Backend.helper.analytics import get_activity_overview
-from Backend.helper.auto_catalog import (
-    get_auto_catalog_settings,
-    get_auto_catalog_sync_status,
-    start_auto_catalog_sync_background,
-    start_single_media_catalog_sync,
-    update_auto_catalog_settings,
-)
 from Backend.helper.backup import export_config, import_config
 from Backend.helper.custom_dl import ByteStreamer, _speed_test_single_client, run_speed_test
+from Backend.helper.database import library_lock
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.health import run_health_checks
 from Backend.helper.manual_add import extract_tg_channel_and_msg, resolve_telegram_message, stamp_caption_by_ref
@@ -66,7 +60,6 @@ from Backend.helper.subtitles import (
 )
 from Backend.logger import LOGGER
 import Backend.pyrofork.bot as botmod
-from Backend.helper.announcer import delete_announcement_async
 from Backend.pyrofork.bot import (
     StreamBot,
     client_avg_mbps,
@@ -118,7 +111,7 @@ async def get_system_stats_api():
             "current_db_index": db.current_db_index,
         }
     except Exception as e:
-        print(f"System Stats API Error: {e}")
+        LOGGER.error(f"System Stats API Error: {e}")
         return {
             "server_status": "error", 
             "error": str(e)
@@ -179,11 +172,11 @@ async def delete_media_api(
         media_type_formatted = "Movie" if media_type == "movie" else "Series"
         result = await db.delete_document(media_type_formatted, tmdb_id, db_index)
         if result:
-            # Remove matching announcement post from the announcement channel
-            delete_announcement_async(media_type, tmdb_id)
             return {"message": "Media deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Media not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -245,6 +238,8 @@ async def update_media_api(
         else:
             raise HTTPException(status_code=404, detail="Media not found or no changes made")
             
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -271,6 +266,8 @@ async def delete_movie_quality_api(tmdb_id: str | int, db_index: int, id: str):
             return {"message": "Quality deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Quality not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -284,6 +281,8 @@ async def delete_tv_quality_api(
             return {"message": "deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Quality not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -297,6 +296,8 @@ async def delete_tv_episode_api(
             return {"message": "Episode deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Episode not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -308,6 +309,8 @@ async def delete_tv_season_api(tmdb_id: str | int, db_index: int, season: int):
             return {"message": "Season deleted successfully"}
         else:
             raise HTTPException(status_code=404, detail="Season not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -471,13 +474,6 @@ async def get_admin_stats_api() -> dict:
 
 
 # Clear the FileId cache across all active streamers
-async def clear_cache_api() -> dict:
-    total_cleared = sum(len(s._file_id_cache) for s in _streamer_by_client.values())
-    for streamer in _streamer_by_client.values():
-        streamer._file_id_cache.clear()
-    LOGGER.info(f"Admin cleared the FileId cache ({total_cleared} items purged across {len(_streamer_by_client)} clients).")
-
-    return {"status": "success", "message": f"{total_cleared} cached items cleared."}
 
 
 # List dead links recorded in the DB
@@ -490,27 +486,9 @@ async def get_dead_links_api() -> dict:
 
 
 # Recent stream analytics
-async def get_stream_analytics_api() -> dict:
-    try:
-        data = await db.get_stream_analytics(limit=200)
-        return {"status": "success", "data": data}
-    except Exception as e:
-        LOGGER.error(f"Stream analytics API error: {e}")
-        return {"status": "error", "message": str(e)}
 
 
 # Purge all stream analytics records
-async def clear_stream_analytics_api() -> dict:
-    try:
-        result = await db.dbs["tracking"]["stream_analytics"].delete_many({})
-        LOGGER.info(f"Admin cleared stream analytics ({result.deleted_count} records deleted).")
-
-        return {
-            "status": "success",
-            "message": f"{result.deleted_count} analytics records cleared."
-        }
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
 
 
 _KIND_WORDS = {"movie": "movie", "tv": "series"}
@@ -615,16 +593,15 @@ async def resolve_manual_metadata_api(media_type: str, selected_id: str) -> dict
 
 # Manual add: resolve a Telegram post link into a streamable file
 async def resolve_telegram_api(payload: dict) -> dict:
-    client = _scan_client()
-    if client is None:
+    if not _telegram_client_pool():
         raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
     try:
-        data = await resolve_telegram_message(
-            client,
+        data = await _resolve_with_pool(lambda c: resolve_telegram_message(
+            c,
             url=payload.get("url"),
             chat_id=payload.get("chat_id"),
             msg_id=payload.get("msg_id"),
-        )
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -633,14 +610,13 @@ async def resolve_telegram_api(payload: dict) -> dict:
 
 
 async def resolve_subtitle_api(payload: dict) -> dict:
-    client = _scan_client()
-    if client is None:
+    if not _telegram_client_pool():
         raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
     try:
-        data = await resolve_subtitle_message(
-            client, url=payload.get("url"),
+        data = await _resolve_with_pool(lambda c: resolve_subtitle_message(
+            c, url=payload.get("url"),
             chat_id=payload.get("chat_id"), msg_id=payload.get("msg_id"),
-        )
+        ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -676,8 +652,7 @@ async def add_subtitles_api(payload: dict) -> dict:
     if not isinstance(items, list) or not items:
         raise HTTPException(status_code=400, detail="Provide at least one subtitle to add.")
 
-    client = _scan_client()
-    if client is None:
+    if not _telegram_client_pool():
         raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
 
     added, errors = [], []
@@ -685,12 +660,12 @@ async def add_subtitles_api(payload: dict) -> dict:
         try:
             season = item.get("season") if media_type == "tv" else None
             episode = item.get("episode") if media_type == "tv" else None
-            if media_type == "tv" and (not season or not episode):
+            if media_type == "tv" and (season in (None, "") or not episode):
                 raise ValueError("Season and episode are required for series subtitles.")
-            resolved = await resolve_subtitle_message(
-                client, url=item.get("url"),
+            resolved = await _resolve_with_pool(lambda c, item=item: resolve_subtitle_message(
+                c, url=item.get("url"),
                 chat_id=item.get("chat_id"), msg_id=item.get("msg_id"),
-            )
+            ))
             doc = await manual_ingest_subtitle(
                 imdb_id, media_type, season, episode,
                 item.get("lang_code") or resolved["lang_code"],
@@ -793,22 +768,26 @@ async def manual_add_media_api(payload: dict) -> dict:
     if not part_sources:
         raise HTTPException(status_code=400, detail="Provide at least one Telegram message link.")
 
-    client = _scan_client()
-    if client is None:
+    if not _telegram_client_pool():
         raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
 
     resolved_parts = []
+    primary_client = None
     for src in part_sources:
         try:
-            resolved_parts.append(await resolve_telegram_message(
-                client, url=src.get("url"), chat_id=src.get("chat_id"), msg_id=src.get("msg_id"),
+            resolved, resolved_client = await _resolve_with_pool_client(lambda c, src=src: resolve_telegram_message(
+                c, url=src.get("url"), chat_id=src.get("chat_id"), msg_id=src.get("msg_id"),
             ))
+            resolved_parts.append(resolved)
+            if primary_client is None:
+                primary_client = resolved_client
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Could not read that message: {exc}")
 
     primary = resolved_parts[0]
+    client = primary_client or _scan_client()
     is_split = len(resolved_parts) > 1
     raw_name = (stream.get("name") or primary["name"]).strip()
     name = strip_part_suffix(raw_name) if is_split else raw_name
@@ -849,13 +828,7 @@ async def manual_add_media_api(payload: dict) -> dict:
     thumb_url = ""
     if primary.get("has_thumb"):
         thumb_enc = await encode_string({"chat_id": int(primary["chat_id"]), "msg_id": int(primary["msg_id"])})
-        try:
-            from Backend.helper.pyro import resolve_video_thumb_url
-            chat_ref = int(f"-100{str(primary['chat_id']).replace('-100', '')}")
-            msg = await client.get_messages(chat_ref, int(primary["msg_id"]))
-            thumb_url = await resolve_video_thumb_url(client, msg, thumb_enc)
-        except Exception:
-            thumb_url = f"/thumb/{thumb_enc}"
+        thumb_url = f"/thumb/{thumb_enc}"
 
     # Split parts share one quality entry via a common group key
     group_key = f"manual:{primary['chat_id']}:{quality}:{secrets.token_hex(6)}" if is_split else None
@@ -892,10 +865,11 @@ async def manual_add_media_api(payload: dict) -> dict:
             "is_anime": False,
         })
         metadata_info.update(tv_extra)
-        updated_id = await db.insert_media(
-            metadata_info, channel=p_channel, msg_id=p_msg,
-            size=part["size"], name=name, raw_size=int(part.get("raw_size") or 0),
-        )
+        async with library_lock:
+            updated_id = await db.insert_media(
+                metadata_info, channel=p_channel, msg_id=p_msg,
+                size=part["size"], name=name, raw_size=int(part.get("raw_size") or 0),
+            )
         if not updated_id:
             raise HTTPException(status_code=500, detail="Failed to add media (validation error).")
         await stamp_caption_by_ref(client, p_channel, p_msg, metadata_info)
@@ -904,44 +878,8 @@ async def manual_add_media_api(payload: dict) -> dict:
     location = await db.find_media_doc(media_type, result_tmdb_id)
     result_db_index = location[1] if location else db.current_db_index
 
-    # Assign to selected custom catalogs before triggering auto sync, so any
-    # exclusivity is stamped on the doc first and auto sync correctly skips it.
-    # Guarded on `location` so we never add a reference to a non-existent doc.
-    catalog_ids = payload.get("catalog_ids") or []
-    catalogs_added = []
-    if location:
-        for cat_id in catalog_ids:
-            try:
-                cat_id = str(cat_id).strip()
-                if not cat_id:
-                    continue
-                added = await db.add_item_to_custom_catalog(cat_id, int(result_tmdb_id), int(result_db_index), media_type)
-                if added:
-                    catalog = await db.get_custom_catalog(cat_id)
-                    if catalog:
-                        catalogs_added.append(catalog.get("name", cat_id))
-                        cat_vis = catalog.get("visibility")
-                        if cat_vis == "owner":
-                            await db.set_media_visibility(
-                                int(result_tmdb_id), int(result_db_index), media_type, cat_vis
-                            )
-                        if catalog.get("exclusive"):
-                            await db.mark_item_exclusive(
-                                cat_id, int(result_tmdb_id), int(result_db_index),
-                                media_type, catalog.get("searchable", False)
-                            )
-            except Exception:
-                pass
-
-    if result_tmdb_id and result_tmdb_id > 0:
-        try:
-            start_single_media_catalog_sync(db, tmdb_id=result_tmdb_id, media_type=media_type)
-        except Exception:
-            pass
 
     message = f"Split stream added ({len(resolved_parts)} parts)." if is_split else "Stream added successfully."
-    if catalogs_added:
-        message += f" Added to: {', '.join(catalogs_added)}."
     return {
         "status": "success",
         "message": message,
@@ -956,241 +894,42 @@ def _normalize_media_type(media_type: str) -> str:
     return "tv" if media_type in ["tv", "series"] else "movie"
 
 
-async def list_custom_catalogs_api(
-    tmdb_id: str | int | None = None,
-    db_index: int | None = None,
-    media_type: str | None = None,
-):
-    try:
-        check_current = tmdb_id is not None and db_index is not None and bool(media_type)
-        catalogs = await db.get_custom_catalogs(item_fields=("tmdb_id", "db_index", "media_type") if check_current else ())
-        if check_current:
-            normalized_type = _normalize_media_type(media_type)
-            for catalog in catalogs:
-                catalog["contains_current"] = any(
-                    int(item.get("tmdb_id", -1)) == int(tmdb_id)
-                    and int(item.get("db_index", -1)) == int(db_index)
-                    and item.get("media_type") == normalized_type
-                    for item in catalog.get("items", []) or []
-                )
-        for catalog in catalogs:
-            catalog.pop("items", None)
-        return {"catalogs": catalogs}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def list_manual_add_catalogs_api():
-    try:
-        catalogs = await db.get_custom_catalogs(slim=True)
-        filtered = [c for c in catalogs if not c.get("auto")]
-        filtered.sort(key=lambda c: (0 if c.get("exclusive") else 1, (c.get("name") or "").lower()))
-        return {"catalogs": [
-            {"_id": c["_id"], "name": c["name"], "exclusive": bool(c.get("exclusive")),
-             "visibility": c.get("visibility", "public")}
-            for c in filtered
-        ]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 _VISIBILITY_MODES = ("public", "owner")
 
 
 # Parse the visibility a request asks for; anything else means "leave it alone"
-def _clean_visibility(payload: dict) -> str | None:
-    visibility = payload.get("visibility")
-    return visibility if visibility in _VISIBILITY_MODES else None
 
 
-async def create_custom_catalog_api(payload: dict):
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Catalog name is required.")
-
-    visibility = _clean_visibility(payload)
-    catalog_id = await db.create_custom_catalog(name=name, visibility=visibility or "public")
-    if not catalog_id:
-        raise HTTPException(status_code=500, detail="Failed to create catalog.")
-
-    catalog = await db.get_custom_catalog(catalog_id)
-    return {"message": "Catalog created successfully.", "catalog": catalog}
 
 
-async def update_custom_catalog_api(catalog_id: str, payload: dict):
-    name = payload.get("name")
-    visibility = _clean_visibility(payload)
-    exclusive = payload.get("exclusive")
-    exclusive = bool(exclusive) if exclusive is not None else None
-    searchable = bool(payload.get("searchable"))
-    result = await db.update_custom_catalog(
-        catalog_id, name=name, visibility=visibility,
-        exclusive=exclusive, searchable=searchable,
-    )
-    if not result:
-        catalog = await db.get_custom_catalog(catalog_id)
-        if not catalog:
-            raise HTTPException(status_code=404, detail="Catalog not found.")
-    return {"message": "Catalog updated successfully.", "catalog": await db.get_custom_catalog(catalog_id)}
 
 
 # Set a title's visibility across every catalog it belongs to (used by media edit)
-async def set_media_visibility_api(payload: dict):
-    tmdb_id = payload.get("tmdb_id")
-    db_index = payload.get("db_index")
-    media_type = payload.get("media_type")
-    if not tmdb_id or not db_index or media_type not in ("movie", "tv", "series"):
-        raise HTTPException(status_code=400, detail="tmdb_id, db_index and media_type are required.")
-
-    visibility = _clean_visibility(payload)
-    if not visibility:
-        raise HTTPException(status_code=400, detail="A valid visibility is required.")
-
-    count = await db.set_media_visibility(
-        int(tmdb_id), int(db_index), _normalize_media_type(media_type), visibility
-    )
-    return {
-        "status": "success",
-        "updated_catalogs": count,
-        "message": "Visibility updated — applies to default catalogs and every catalog this title is in.",
-    }
 
 
 # Current effective visibility of a title (from the catalogs it belongs to)
-async def get_media_visibility_api(tmdb_id: str | int, db_index: int, media_type: str):
-    tmdb_id = _require_tmdb_id(tmdb_id)
-    data = await db.get_media_visibility(int(tmdb_id), int(db_index), _normalize_media_type(media_type))
-    return {"visibility": data or {}}
 
 
-async def delete_custom_catalog_api(catalog_id: str):
-    result = await db.delete_custom_catalog(catalog_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="Catalog not found.")
-    return {"message": "Catalog deleted successfully."}
 
 
-async def get_custom_catalog_items_api(
-    catalog_id: str,
-    media_type: str | None = None,
-    page: int = 1,
-    page_size: int = 24,
-):
-    try:
-        data = await db.get_custom_catalog_items(catalog_id, media_type, page, page_size)
-        if not data.get("catalog"):
-            raise HTTPException(status_code=404, detail="Catalog not found.")
-        _resolve_covers(data.get("items"))
-        return data
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def search_catalog_media_api(
-    query: str,
-    media_type: str = "movie",
-    page: int = 1,
-    page_size: int = 12,
-):
-    query = (query or "").strip()
-    if not query:
-        return {"results": [], "total_count": 0}
-
-    try:
-        result = await db.search_documents(query, page, page_size)
-        normalized_type = _normalize_media_type(media_type)
-        filtered = [item for item in result.get("results", []) if item.get("media_type") == normalized_type]
-        return {"results": filtered, "total_count": len(filtered)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def add_custom_catalog_item_api(catalog_id: str, payload: dict):
-    tmdb_id = payload.get("tmdb_id")
-    db_index = payload.get("db_index")
-    media_type = _normalize_media_type(payload.get("media_type", "movie"))
-
-    if not tmdb_id or not db_index:
-        raise HTTPException(status_code=400, detail="tmdb_id and db_index are required.")
-
-    media = await db.get_document(media_type, int(tmdb_id), int(db_index))
-    if not media:
-        raise HTTPException(status_code=404, detail="Media not found.")
-
-    catalog = await db.get_custom_catalog(catalog_id)
-    if not catalog:
-        raise HTTPException(status_code=404, detail="Catalog not found.")
-
-    added = await db.add_item_to_custom_catalog(catalog_id, int(tmdb_id), int(db_index), media_type)
-    visibility_synced = None
-    if added:
-        # Adding to a hidden/restricted catalog adopts that visibility onto the title
-        cat_vis = catalog.get("visibility")
-        if cat_vis == "owner":
-            await db.set_media_visibility(int(tmdb_id), int(db_index), media_type, cat_vis)
-            visibility_synced = cat_vis
-        if catalog.get("exclusive"):
-            await db.mark_item_exclusive(catalog_id, int(tmdb_id), int(db_index), media_type, catalog.get("searchable", False))
-    message = "Added to catalog." if added else "Already exists in this catalog."
-    return {"message": message, "added": added, "visibility_synced": visibility_synced}
 
 
-async def remove_custom_catalog_item_api(
-    catalog_id: str,
-    tmdb_id: str | int,
-    db_index: int,
-    media_type: str,
-):
-    tmdb_id = _require_tmdb_id(tmdb_id)
-    catalog = await db.get_custom_catalog(catalog_id)
-    if not catalog:
-        raise HTTPException(status_code=404, detail="Catalog not found.")
-
-    removed = await db.remove_item_from_custom_catalog(
-        catalog_id, int(tmdb_id), int(db_index), _normalize_media_type(media_type)
-    )
-    if not removed:
-        return {"message": "Item was not in this catalog.", "removed": False}
-    if catalog.get("exclusive"):
-        await db.clear_item_exclusive(int(tmdb_id), int(db_index), _normalize_media_type(media_type))
-    return {"message": "Removed from catalog.", "removed": True}
 
 
-async def auto_sync_custom_catalogs_api(force_refresh: bool = False):
-    try:
-        result = await start_auto_catalog_sync_background(db, force=True, force_refresh=force_refresh)
-        return {"message": result.get("message", "Auto sync started."), "result": result}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def auto_catalog_sync_status_api():
-    try:
-        return {"status": await get_auto_catalog_sync_status(db)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def get_auto_catalog_settings_api():
-    try:
-        return {"settings": await get_auto_catalog_settings(db)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def update_auto_catalog_settings_api(payload: dict):
-    try:
-        enabled_keys = payload.get("enabled_keys", [])
-        if not isinstance(enabled_keys, list):
-            raise HTTPException(status_code=400, detail="enabled_keys must be a list.")
-        settings = await update_auto_catalog_settings(db, enabled_keys)
-        return {"message": "Auto catalog settings saved.", "settings": settings}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 _DEFAULT_CATALOG_ENTRIES = [
@@ -1200,47 +939,11 @@ _DEFAULT_CATALOG_ENTRIES = [
     {"id": "top_series", "name": "Popular Series", "group": "Default TV", "type": "series"},
     {"id": "trending_movies", "name": "Trending Movies", "group": "Default Movies", "type": "movie"},
     {"id": "trending_series", "name": "Trending Series", "group": "Default TV", "type": "series"},
-    {"id": "franchise", "name": "Franchises", "group": "Default TV", "type": "series"},
-    {"id": "franchise", "name": "Franchises (movies)", "group": "Default Movies", "type": "movie"},
 ]
 
 
-async def get_catalog_order_api():
-    try:
-        catalogs = await db.get_custom_catalogs(slim=True)
-        entries = [dict(e) for e in _DEFAULT_CATALOG_ENTRIES]
-        for c in catalogs:
-            items = c.get("items") or []
-            cid = f"custom_{c['_id']}"
-            name = c.get("name") or "Catalog"
-            group = "Auto" if c.get("auto") else "Custom"
-            has_movie = any(i.get("media_type") == "movie" for i in items)
-            has_series = any(i.get("media_type") == "tv" for i in items)
-            if has_movie or not items:
-                entries.append({"id": cid, "name": name, "group": group, "type": "movie"})
-            if has_series:
-                entries.append({"id": cid, "name": name, "group": group, "type": "series"})
-        for e in entries:
-            e["key"] = f"{e['id']}::{e['type']}"
-        order = await db.get_catalog_order()
-        rank = {k: i for i, k in enumerate(order)}
-        entries.sort(key=lambda e: rank.get(e["key"], rank.get(e["id"], len(order) + 1)))
-        hidden = set(await db.get_hidden_catalogs())
-        for e in entries:
-            e["hidden"] = e["key"] in hidden
-        return {"entries": entries, "order": order}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def update_catalog_order_api(payload: dict):
-    order = payload.get("order")
-    if not isinstance(order, list):
-        raise HTTPException(status_code=400, detail="order must be a list.")
-    await db.save_catalog_order(order)
-    if isinstance(payload.get("hidden"), list):
-        await db.save_hidden_catalogs(payload["hidden"])
-    return {"ok": True, "message": "Catalog order saved."}
 
 
 async def get_user_activity_api(page: int = 1, per_page: int = 5):
@@ -1329,7 +1032,8 @@ async def get_settings_api() -> dict:
         titles = full.get("channel_titles") or {}
     data["channel_titles"] = {str(k): str(v) for k, v in (titles or {}).items() if k and v}
 
-    return {"settings": data}
+    from Backend.helper.stream_formatter import PRESETS
+    return {"settings": data, "formatter_presets": PRESETS}
 
 
 async def update_settings_api(payload: dict) -> dict:
@@ -1341,17 +1045,20 @@ async def update_settings_api(payload: dict) -> dict:
         del payload["session_secret"]
 
     # Type coercion and validation
-    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "announce_new_content", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster", "jellyfin_auto_sync", "anilist_auto_sync"}
+    bool_keys = {"replace_mode", "duplicate_protection", "hide_catalog", "delete_on_metadata_fail", "better_poster_enabled", "rpdb_enabled", "spatial_poster_enabled", "fanart_enabled", "fanart_shuffle", "fanart_low_res_poster"}
     for key in bool_keys:
         if key in payload:
             payload[key] = bool(payload[key])
 
-    list_str_keys = {"auth_channels", "multi_tokens", "extra_databases", "global_search_channels", "anime_channels", "manual_channels"}
+    list_str_keys = {"auth_channels", "multi_tokens", "extra_databases", "anime_channels", "manual_channels"}
     for key in list_str_keys:
         if key in payload:
             if not isinstance(payload[key], list):
                 raise HTTPException(status_code=400, detail=f"'{key}' must be a list.")
             payload[key] = [str(v).strip() for v in payload[key] if str(v).strip()]
+            if key == "multi_tokens":
+                from Backend.helper.settings_manager import clean_bot_token
+                payload[key] = [c for c in (clean_bot_token(v) for v in payload[key]) if c]
 
     if "better_poster" in payload:
         payload["better_poster"] = str(payload["better_poster"] or "").strip()
@@ -1425,15 +1132,17 @@ async def update_settings_api(payload: dict) -> dict:
             c = _validate_channel_id(channel, "auth channel")
             if c:
                 cleaned.append(c)
-        payload["auth_channels"] = cleaned
-
-    if "global_search_channels" in payload:
-        cleaned = []
-        for channel in payload["global_search_channels"]:
-            c = _validate_channel_id(channel, "global search channel")
-            if c:
-                cleaned.append(c)
-        payload["global_search_channels"] = cleaned
+        payload["auth_channels"] = cleaned = list(dict.fromkeys(cleaned))
+        if Telegram.LOGIN_MODE:
+            from Backend.pyrofork.clients import can_open
+            for channel in set(cleaned) - set(SettingsManager.current().auth_channels):
+                try:
+                    found = await can_open(channel)
+                except Exception as e:
+                    LOGGER.error(f"Could not look up chat {channel}: {e}")
+                    raise HTTPException(status_code=502, detail="Telegram did not answer. Try again.")
+                if not found:
+                    raise HTTPException(status_code=400, detail=f"Your Telegram account cannot open {channel}. Check the ID, or join the channel first.")
 
     if "anime_channels" in payload:
         cleaned = []
@@ -1441,7 +1150,7 @@ async def update_settings_api(payload: dict) -> dict:
             c = _validate_channel_id(channel, "anime channel")
             if c:
                 cleaned.append(c)
-        payload["anime_channels"] = cleaned
+        payload["anime_channels"] = list(dict.fromkeys(cleaned))
 
     if "manual_channels" in payload:
         cleaned = []
@@ -1451,11 +1160,6 @@ async def update_settings_api(payload: dict) -> dict:
                 cleaned.append(c)
         payload["manual_channels"] = cleaned
 
-    if "announcement_channel" in payload and payload["announcement_channel"]:
-        payload["announcement_channel"] = _validate_channel_id(
-            payload["announcement_channel"], "announcement channel"
-        )
-
     if "skip_channel" in payload and payload["skip_channel"]:
         payload["skip_channel"] = _validate_channel_id(
             payload["skip_channel"], "skip channel"
@@ -1464,8 +1168,8 @@ async def update_settings_api(payload: dict) -> dict:
     # The same channel id may not appear in more than one channel field.
     # Only AUTH ∩ ANIME is allowed, because an anime channel is an auth channel
     # that's flagged as anime (the receiver only indexes files from auth channels).
-    _channel_fields = ("auth_channels", "manual_channels", "global_search_channels",
-                       "anime_channels", "announcement_channel", "skip_channel")
+    _channel_fields = ("auth_channels", "manual_channels", 
+                       "anime_channels", "skip_channel")
     if any(field in payload for field in _channel_fields):
         current = SettingsManager.current()
 
@@ -1477,9 +1181,7 @@ async def update_settings_api(payload: dict) -> dict:
         groups = {
             "AUTH": _norm_ids(payload.get("auth_channels", list(current.auth_channels))),
             "MANUAL": _norm_ids(payload.get("manual_channels", list(current.manual_channels))),
-            "GLOBAL SEARCH": _norm_ids(payload.get("global_search_channels", list(current.global_search_channels))),
             "ANIME": _norm_ids(payload.get("anime_channels", list(current.anime_channels))),
-            "ANNOUNCEMENT": _norm_ids(payload.get("announcement_channel", current.announcement_channel)),
             "SKIP": _norm_ids(payload.get("skip_channel", current.skip_channel)),
         }
 
@@ -1498,10 +1200,10 @@ async def update_settings_api(payload: dict) -> dict:
                     )
 
     # Strip whitespace from string fields
-    for key in ("tmdb_api", "base_url", "upstream_repo", "upstream_branch",
-                "admin_username", "admin_password", "session_secret", "http_proxy_url",
-                "mediaflow_password", "payment_instructions", "payment_qr_url",
-                "announcement_channel", "skip_channel"):
+    for key in ("tmdb_api", "base_url", 
+                "admin_username", "admin_password", "session_secret", 
+                "payment_instructions", "payment_qr_url",
+                "skip_channel"):
         if key in payload and isinstance(payload[key], str):
             payload[key] = payload[key].strip()
 
@@ -1524,26 +1226,64 @@ async def update_settings_api(payload: dict) -> dict:
 
 # Pick a Telegram client capable of fetching channel messages
 def _scan_client():
-    if StreamBot is not None:
-        return StreamBot
-    if multi_clients:
-        return multi_clients.get(0) or next(iter(multi_clients.values()))
-    return None
+    return multi_clients.get(0) or next(iter(multi_clients.values()), None)
+
+
+# Every connected Telegram client: main bot, multi-token bots, userbot last
+def _telegram_client_pool():
+    pool = []
+
+    def _add(c):
+        if c is not None and all(c is not x for x in pool):
+            pool.append(c)
+
+    _add(StreamBot)
+    for c in list(multi_clients.values()):
+        _add(c)
+    _add(getattr(botmod, "Userbot", None))
+    return pool
+
+
+# Run fn(client) on pool clients until one succeeds. ValueError (bad input)
+# aborts immediately; other errors fall through to the next client.
+async def _resolve_with_pool_client(fn):
+    """Like _resolve_with_pool, but also returns the client that succeeded."""
+    pool = _telegram_client_pool()
+    if not pool:
+        raise RuntimeError("No Telegram client is connected yet.")
+    last_error = None
+    for client in pool:
+        try:
+            return await fn(client), client
+        except ValueError:
+            raise
+        except Exception as e:
+            last_error = e
+    raise last_error
+
+
+async def _resolve_with_pool(fn):
+    result, _client = await _resolve_with_pool_client(fn)
+    return result
+
 
 
 # Configured AUTH channels with friendly names for the picker
 async def get_tools_channels_api() -> dict:
     channels = list(SettingsManager.current().auth_channels)
-    client = _scan_client()
+    pool = _telegram_client_pool()
     result = []
     for ch in channels:
         name = str(ch)
-        try:
-            if client is not None:
+        for client in pool:
+            try:
                 chat = await client.get_chat(int(ch) if str(ch).lstrip("-").isdigit() else ch)
-                name = getattr(chat, "title", None) or getattr(chat, "first_name", None) or str(ch)
-        except Exception as e:
-            LOGGER.warning(f"[Tools] Could not resolve channel {ch}: {e}")
+            except Exception:
+                continue
+            name = getattr(chat, "title", None) or getattr(chat, "first_name", None) or str(ch)
+            break
+        else:
+            LOGGER.warning(f"[Tools] Could not resolve channel {ch} with any client")
         result.append({"id": str(ch), "name": name})
     return {"status": "success", "data": result}
 
@@ -1597,15 +1337,17 @@ async def search_manual_session_api(query: str) -> dict:
         results.append(entry)
 
     default_id = extract_default_id(query)
-    if default_id:
+    # A plain number can be a TMDB id or a title ("1917"): both are looked up
+    library_id = default_id or (query if query.isdecimal() else None)
+    if library_id:
         try:
-            if str(default_id).startswith("tt"):
-                doc = await db.get_media_details(default_id)
+            if str(library_id).startswith("tt"):
+                doc = await db.get_media_details(library_id)
                 if doc:
                     _add(doc)
             else:
                 for mt in ("movie", "tv"):
-                    location = await db.find_media_doc(mt, int(default_id))
+                    location = await db.find_media_doc(mt, int(library_id))
                     if location:
                         found, db_index = location
                         found["media_type"] = mt
@@ -1814,28 +1556,6 @@ async def start_scan_api(payload: dict) -> dict:
     return {"status": "success", **result}
 
 
-async def start_scan_range_api(payload: dict) -> dict:
-    client = _scan_client()
-    if client is None:
-        raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
-    channel = payload.get("channel") or payload.get("channel_id")
-    start_raw = payload.get("start_id") or payload.get("start")
-    end_raw = payload.get("end_id") or payload.get("end")
-
-    ch1, start_id = extract_tg_channel_and_msg(start_raw)
-    ch2, end_id = extract_tg_channel_and_msg(end_raw)
-    if not channel:
-        channel = ch1 or ch2 or (SettingsManager.current().auth_channels[0] if SettingsManager.current().auth_channels else None)
-    if not channel:
-        raise HTTPException(status_code=400, detail="'channel' is required or could not be inferred.")
-
-    if start_id is None or end_id is None:
-        raise HTTPException(status_code=400, detail="'start_id' and 'end_id' are required (or valid Telegram message links).")
-    mode = (payload.get("mode") or "scan").lower()
-    result = await scan_manager.start_range(client, channel, int(start_id), int(end_id), mode=mode)
-    if not result.get("ok"):
-        raise HTTPException(status_code=409, detail=result.get("message", "Could not start range scan."))
-    return {"status": "success", **result}
 
 
 async def cancel_scan_api() -> dict:
@@ -1892,9 +1612,6 @@ async def duplicate_check_status_api() -> dict:
 
 
 # Consolidate multi-part streams in MongoDB without wiping manual library data
-async def consolidate_multiparts_api() -> dict:
-    result = await db.consolidate_multiparts()
-    return result
 
 
 # Remove selected duplicate streams, or (delete_all) keep the newest per group
@@ -2022,20 +1739,9 @@ async def health_api() -> dict:
     return {"status": "ok", "start_time": StartTime, "version": __version__}
 
 
-async def version_status_api(force: bool = False) -> dict:
-    from Backend.helper.version_check import check_upstream_version, get_version_status
-    if force:
-        await check_upstream_version(force=True)
-    return {"status": "success", "data": get_version_status()}
 
 
 # Full diagnostics report (DBs, bot clients, TMDB, base URL)
-async def health_report_api(force: bool = False) -> dict:
-    try:
-        return {"status": "success", "data": await run_health_checks(force=force)}
-    except Exception as e:
-        LOGGER.error(f"Health report error: {e}")
-        return {"status": "error", "message": str(e)}
 
 
 # Tail of the log file for the web viewer (was /log)
@@ -2059,29 +1765,12 @@ async def download_logs_api():
     return FileResponse(path, filename="log.txt", media_type="text/plain")
 
 
-# Command prefix that runs Python the way the app was started: through uv when
-# it is installed (Docker image, start.sh), otherwise the current interpreter
-# (pip installs, start.bat).
-def _python_launcher() -> list:
-    uv_path = shutil.which("uv")
-    return [uv_path, "run"] if uv_path else [sys.executable]
-
-
-# Run the updater then re-exec the app; runs after the HTTP response is flushed
+# Stop the way Ctrl+C does; runs after the HTTP response is flushed
 async def _perform_restart(delay: float = 1.0) -> None:
     await asyncio.sleep(delay)
-    launcher = _python_launcher()
-    try:
-        LOGGER.info("Web-triggered restart: running updater...")
-        proc = await asyncio.create_subprocess_exec(*launcher, "update.py")
-        await proc.wait()
-    except Exception as e:
-        LOGGER.error(f"Restart updater failed: {e}")
-
-    LOGGER.info("Web-triggered restart: re-executing app...")
-    # Windows passes exec arguments unquoted, so a path with spaces needs quotes
-    argv = [f'"{a}"' if os.name == "nt" and " " in a else a for a in launcher]
-    os.execl(launcher[0], *argv, "-m", "Backend")
+    LOGGER.info("Web-triggered restart...")
+    Backend.RESTART_REQUESTED = True  # __main__ then exits with the code that start.bat restarts on
+    signal.raise_signal(signal.SIGINT)
 
 
 # Trigger a restart from the web (was /restart)
@@ -2155,8 +1844,6 @@ def _bot_served_channels() -> list[dict]:
         add(ch, "manual")
     for ch in s.anime_channels:
         add(ch, "anime")
-    if s.announcement_channel:
-        add(s.announcement_channel, "announce")
     if s.skip_channel:
         add(s.skip_channel, "skip")
     return [mapping[k] for k in order]
@@ -2472,8 +2159,8 @@ async def _resolve_stream_parts(stream: dict) -> list:
 
 
 # ----- M3U playlists -----
-# The pieces below are shared by the per-title playlist and the franchise playlist
-# (Backend/fastapi/routes/franchise_routes.py), so both build stream links the same way.
+# The pieces below are shared by the per-title playlist
+# build stream links the same way.
 
 # The token segment and the address every playlist link is built from
 async def playlist_context() -> tuple:
@@ -2503,6 +2190,7 @@ def playlist_poster(doc: dict) -> str:
 # The files a playlist uses for one movie or episode: the one asked for by id,
 # else the first (every=True keeps them all, as the movie playlist lists each quality)
 def pick_streams(streams: list, quality_id: Optional[str] = None, every: bool = False) -> list:
+    streams = [st for st in streams if not st.get("is_dead")]
     if quality_id:
         matched = [st for st in streams if st.get("id") == quality_id]
         if matched:
@@ -2662,11 +2350,9 @@ async def export_m3u_playlist_api(
 
                     lines.extend(await playlist_stream_lines(best_stream, token, base_url, sub_entries, describe))
     else:
-        telegram_streams = doc.get("telegram") or []
-        if not telegram_streams:
+        streams_to_use = pick_streams(doc.get("telegram") or [], quality_id, every=True)
+        if not streams_to_use:
             raise HTTPException(status_code=404, detail="No streams found for this movie")
-
-        streams_to_use = pick_streams(telegram_streams, quality_id, every=True)
         if quality_id:
             filename_out = f"{safe_title} [{streams_to_use[0].get('quality', 'HD')}].m3u8"
 
@@ -2724,514 +2410,28 @@ async def search_anilist_api(query: str, year: Optional[int] = None) -> dict:
     return {"status": "success", "results": results, "count": len(results)}
 
 
-async def sync_anilist_metadata_api(payload: dict) -> dict:
-    from Backend.helper.metadata.providers.anilist import get_anilist_by_id, search_anilist
-
-    tmdb_id = _require_tmdb_id(payload.get("tmdb_id"))
-    db_index = int(payload.get("db_index") or 1)
-    media_type = str(payload.get("media_type") or "tv")
-    anilist_id = payload.get("anilist_id")
-
-    doc = await db.get_document(media_type, tmdb_id, db_index)
-    if not doc:
-        for i in range(1, db.current_db_index + 1):
-            if i == db_index:
-                continue
-            doc = await db.get_document(media_type, tmdb_id, i)
-            if doc:
-                db_index = i
-                break
-    if not doc:
-        raise HTTPException(status_code=404, detail="Media document not found.")
-
-    anime_meta = None
-    if anilist_id:
-        anime_meta = await get_anilist_by_id(int(anilist_id))
-    else:
-        title = doc.get("title") or ""
-        year = doc.get("release_year")
-        results = await search_anilist(title, year=year)
-        if results:
-            anime_meta = results[0]
-
-    if not anime_meta:
-        raise HTTPException(status_code=404, detail="No matching anime found on AniList.")
-
-    update_fields = {
-        "anilist_id": anime_meta.get("anilist_id"),
-        "mal_id": anime_meta.get("mal_id"),
-        "anilist_score": anime_meta.get("anilist_score"),
-        "mal_score": anime_meta.get("mal_score"),
-        "studio": anime_meta.get("studio"),
-        "anime_status": anime_meta.get("status"),
-        "romaji_title": anime_meta.get("romaji_title"),
-        "native_title": anime_meta.get("native_title"),
-    }
-
-    # If document has no backdrop or poster, fallback to AniList high-res art
-    if not doc.get("backdrop") and anime_meta.get("backdrop"):
-        update_fields["backdrop"] = anime_meta["backdrop"]
-    if not doc.get("poster") and anime_meta.get("poster"):
-        update_fields["poster"] = anime_meta["poster"]
-
-    await db.update_document(media_type, tmdb_id, db_index, update_fields)
-    return {
-        "status": "success",
-        "message": f"Successfully synced AniList metadata for '{doc.get('title')}'!",
-        "anime_meta": anime_meta,
-        "updated_fields": update_fields,
-    }
 
 
-async def bulk_sync_anilist_api() -> dict:
-    from Backend.helper.metadata.providers.anilist import search_anilist
-
-    synced = 0
-    skipped = 0
-
-    for i in range(1, db.current_db_index + 1):
-        storage = db.dbs.get(f"storage_{i}")
-        if storage is None:
-            continue
-
-        for col_name in ["tv", "movie"]:
-            # Only process documents that haven't been checked yet
-            async for doc in storage[col_name].find({"anilist_checked": {"$ne": True}}):
-                title = doc.get("title")
-                if not title:
-                    continue
-
-                # Filter for likely anime titles (animation genre or anime keywords)
-                genres = [g.lower() for g in (doc.get("genres") or [])]
-                is_likely_anime = any(g in ["animation", "anime", "japanese animation"] for g in genres) or doc.get("is_anime")
-
-                if not is_likely_anime:
-                    # Mark as checked so we don't query AniList for Hollywood/live-action films
-                    await db.update_document(col_name, doc["tmdb_id"], i, {"anilist_checked": True})
-                    skipped += 1
-                    continue
-
-                try:
-                    results = await search_anilist(title, year=doc.get("release_year"))
-                    update_fields: Dict[str, Any] = {"anilist_checked": True}
-                    if results:
-                        best = results[0]
-                        update_fields.update({
-                            "anilist_id": best.get("anilist_id"),
-                            "mal_id": best.get("mal_id"),
-                            "anilist_score": best.get("anilist_score"),
-                            "mal_score": best.get("mal_score"),
-                            "studio": best.get("studio"),
-                            "anime_status": best.get("status"),
-                            "romaji_title": best.get("romaji_title"),
-                            "native_title": best.get("native_title"),
-                        })
-                        synced += 1
-                    else:
-                        skipped += 1
-                    await db.update_document(col_name, doc["tmdb_id"], i, update_fields)
-                except Exception as e:
-                    LOGGER.debug(f"[Bulk AniList] Skip {title}: {e}")
-                    skipped += 1
-
-                await asyncio.sleep(0.85)
-
-    return {
-        "status": "success",
-        "message": f"Bulk AniList sync completed: {synced} anime synced, {skipped} skipped.",
-        "synced": synced,
-        "skipped": skipped,
-    }
 
 
 # Nyaa / Direct TMDb Topic & Batch Resolver
-async def inspect_nyaa_api(payload: dict) -> dict:
-    from Backend.helper.nyaa_resolver import inspect_topic_range
-    from Backend.pyrofork.clients import StreamBot
-    from Backend.helper.settings_manager import SettingsManager
-
-    nyaa_url = payload.get("url") or payload.get("nyaa_url")
-    start_raw = payload.get("start_msg_id") or payload.get("start_id") or payload.get("start")
-    end_raw = payload.get("end_msg_id") or payload.get("end_id") or payload.get("end")
-
-    ch1, start_msg_id = extract_tg_channel_and_msg(start_raw)
-    ch2, end_msg_id = extract_tg_channel_and_msg(end_raw)
-    if end_msg_id is None:
-        end_msg_id = start_msg_id
-
-    if not start_msg_id:
-        raise HTTPException(status_code=400, detail="Start message ID is required (or valid Telegram message link).")
-
-    channel = payload.get("channel_id") or payload.get("channel")
-    if not channel or not str(channel).strip():
-        auth_chans = SettingsManager.current().auth_channels
-        channel = ch1 or ch2 or (auth_chans[0] if auth_chans else None)
-    if not channel:
-        raise HTTPException(status_code=400, detail="No Telegram channel configured. Please set AUTH_CHANNEL in config.env or Settings.")
-
-    override_tmdb_id = _coerce_tmdb_id(payload.get("override_tmdb_id") or payload.get("tmdb_id"))
-    season = int(payload.get("season")) if payload.get("season") else None
-
-    if not nyaa_url and not override_tmdb_id:
-        raise HTTPException(status_code=400, detail="Please provide either a TMDb ID (e.g. 64710) or a Nyaa torrent URL.")
-
-    try:
-        plan = await inspect_topic_range(
-            client=StreamBot,
-            channel_id=channel,
-            start_msg_id=start_msg_id,
-            end_msg_id=end_msg_id,
-            nyaa_url_or_id=nyaa_url,
-            override_tmdb_id=override_tmdb_id,
-            season_override=season
-        )
-        return plan
-    except Exception as e:
-        LOGGER.error(f"[inspect_nyaa_api] Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def execute_nyaa_api(payload: dict) -> dict:
-    from Backend.helper.nyaa_resolver import execute_topic_resolution
-    from Backend.pyrofork.clients import StreamBot
-    from Backend.helper.settings_manager import SettingsManager
-
-    plan = payload.get("plan")
-    channel = payload.get("channel_id") or payload.get("channel")
-    if not channel or not str(channel).strip():
-        auth_chans = SettingsManager.current().auth_channels
-        channel = auth_chans[0] if auth_chans else None
-    if not channel:
-        raise HTTPException(status_code=400, detail="No Telegram channel configured.")
-
-    if not plan or not plan.get("items"):
-        raise HTTPException(status_code=400, detail="No inspection plan items to execute.")
-
-    update_captions = bool(payload.get("update_captions", True))
-    direct_index = bool(payload.get("direct_index", True))
-
-    try:
-        results = await execute_topic_resolution(
-            client=StreamBot,
-            channel_id=channel,
-            inspection_plan=plan,
-            update_captions=update_captions,
-            direct_index=direct_index
-        )
-        return {"status": "success", "results": results}
-    except Exception as e:
-        LOGGER.error(f"[execute_nyaa_api] Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def sync_jellyfin_api(payload: dict) -> dict:
-    from Backend.helper.jellyfin_sync import sync_jellyfin_to_disk
-    token = addon_token()
-
-    target_dir = (payload.get("target_dir") or "./jellyfin_library").strip()
-    include_nfos = bool(payload.get("include_nfos", True))
-
-    try:
-        stats = await sync_jellyfin_to_disk(target_dir, token, include_nfos)
-        return {"status": "success", "stats": stats}
-    except Exception as e:
-        LOGGER.error(f"[sync_jellyfin_api] Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def download_jellyfin_library_api(token: str = Query(""), include_nfos: bool = Query(True)):
-    from Backend.helper.jellyfin_sync import build_jellyfin_zip_buffer
-    tok = addon_token()
-
-    try:
-        buf = await build_jellyfin_zip_buffer(tok, include_nfos)
-        return Response(
-            content=buf.getvalue(),
-            media_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="jellyfin_strm_library.zip"'}
-        )
-    except Exception as e:
-        LOGGER.error(f"[download_jellyfin_library_api] Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def sync_all_server_api(payload: dict) -> dict:
-    from Backend.helper.auto_sync import sync_all_server
-    token = (payload.get("token") or "").strip()
-    target_dir = (payload.get("target_dir") or "").strip() or None
-    sync_anilist = bool(payload.get("sync_anilist", True))
-    sync_jellyfin = bool(payload.get("sync_jellyfin", True))
-
-    try:
-        results = await sync_all_server(
-            target_dir=target_dir,
-            token=token,
-            sync_anilist=sync_anilist,
-            sync_jellyfin=sync_jellyfin,
-        )
-        return {"status": "success", "results": results}
-    except Exception as e:
-        LOGGER.error(f"[sync_all_server_api] Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
-async def get_auto_sync_status_api() -> dict:
-    from Backend.helper.auto_sync import get_auto_sync_status
-    return get_auto_sync_status()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Gap Reconciliation: Telegram files vs MongoDB
 # Scans Telegram channels directly (no filenames_report.txt needed on first run)
 # ══════════════════════════════════════════════════════════════════════════════
-async def gap_check_api(payload: dict) -> dict:
-    """Scan Telegram channels and compare against MongoDB to find missing/misplaced files."""
-    import os
-    import re
-
-    from Backend.pyrofork.bot import StreamBot, multi_clients
-
-    # --- 1. Collect Telegram file records directly from channels ---
-    settings = SettingsManager.current()
-    all_channels = list(settings.auth_channels)
-    selected = payload.get("channels") or []
-    channels = [c for c in all_channels if c in selected] if selected else all_channels
-    if not channels:
-        raise HTTPException(
-            status_code=400,
-            detail="No AUTH channels configured. Add channels in Settings first.",
-        )
-
-    client = StreamBot or (multi_clients.get(0) if multi_clients else None)
-    if client is None:
-        raise HTTPException(
-            status_code=503,
-            detail="No Telegram client connected. Connect your session from Settings.",
-        )
-
-    scan_errors = []
-    records = []
-    for ch in channels:
-        try:
-            chat_id = int(ch) if str(ch).lstrip("-").isdigit() else ch
-            async for msg in client.get_chat_history(chat_id, limit=5000):
-                media = (
-                    msg.video
-                    or msg.document
-                    or msg.audio
-                    or msg.photo
-                    or getattr(msg, "media", None)
-                )
-                if not media:
-                    continue
-                file_name = (
-                    getattr(media, "file_name", None)
-                    or getattr(msg, "file_name", None)
-                    or f"msg_{msg.id}"
-                )
-                file_size = getattr(media, "file_size", 0) or 0
-                # Heuristic: treat as movie if no season/episode pattern in name
-                is_movie = not re.search(r"(?i)\bS\d{1,2}E\d{1,3}\b", file_name)
-                records.append({
-                    "media_type": "movie" if is_movie else "tv",
-                    "storage": "telegram",
-                    "title": file_name.rsplit(".", 1)[0] if "." in file_name else file_name,
-                    "season": None,
-                    "episode": None,
-                    "stored_label": "",
-                    "size": str(file_size),
-                    "split_flag": "",
-                    "file_name": file_name,
-                    "msg_id": msg.id,
-                    "chat_id": str(chat_id),
-                })
-        except Exception as e:
-            err_text = str(e)
-            is_bot_history_block = "BOT_METHOD_INVALID" in err_text or "GetHistory" in err_text or "messages.GetHistory" in err_text
-            if is_bot_history_block:
-                scan_errors.append(
-                    f"channel {ch}: Bot accounts cannot use get_chat_history "
-                    f"(BOT_METHOD_INVALID). Use 'python indexer_gap.py --dump filenames_report.txt' instead."
-                )
-                LOGGER.error(f"[gap] Telegram scan error for channel {ch}: bot history blocked - use --dump filenames_report.txt fallback")
-            else:
-                scan_errors.append(f"channel {ch}: {e}")
-                LOGGER.error(f"[gap] Telegram scan error for channel {ch}: {e}")
-            continue
-
-    # --- 2. Load indexed data from MongoDB ---
-    uris = [u.strip() for u in (os.getenv("DATABASE") or "").split(",") if u.strip()]
-    if len(uris) < 2:
-        raise HTTPException(
-            status_code=400,
-            detail="DATABASE env needs at least 2 comma-separated MongoDB URIs.",
-        )
-
-    try:
-        from pymongo import MongoClient
-    except ImportError:
-        raise HTTPException(status_code=500, detail="pymongo is required.")
-
-    tv_indexed = {}
-    movie_indexed = {}
-
-    def _norm_title(t: str) -> str:
-        return re.sub(r"[^a-z0-9]", "", t.lower())
-
-    for uri in uris:
-        mc = MongoClient(uri, serverSelectionTimeoutMS=10000)
-        try:
-            db_ = mc[os.getenv("DB_NAME", "dbFyvio")]
-            for doc in db_["movie"].find({}):
-                title = doc.get("title") or ""
-                nt = _norm_title(title)
-                if nt:
-                    movie_indexed.setdefault(nt, []).append({
-                        "collection": "movie",
-                        "doc_title": title,
-                        "tmdb_id": doc.get("tmdb_id"),
-                    })
-            for doc in db_["tv"].find({}):
-                title = doc.get("title") or ""
-                nt = _norm_title(title)
-                for season_doc in doc.get("seasons", []) or []:
-                    sn = season_doc.get("season_number")
-                    if sn is None:
-                        continue
-                    for ep in season_doc.get("episodes", []) or []:
-                        en = ep.get("episode_number")
-                        if en is None:
-                            continue
-                        key = (nt, sn, en)
-                        tv_indexed.setdefault(key, []).append({
-                            "collection": "tv",
-                            "doc_title": title,
-                            "season_number": sn,
-                            "episode_number": en,
-                            "tmdb_id": doc.get("tmdb_id"),
-                        })
-        except Exception as e:
-            LOGGER.error(f"[gap] MongoDB query error: {e}")
-        finally:
-            mc.close()
-
-    # --- 3. Compare Telegram files vs MongoDB ---
-    missing = []
-    misplaced = []
-    present = []
-
-    for rec in records:
-        title = rec["title"]
-        season = rec["season"]
-        episode = rec["episode"]
-        is_movie = rec["media_type"] == "movie"
-
-        nt = _norm_title(title)
-
-        if is_movie:
-            if nt in movie_indexed:
-                present.append({**rec, "gap_status": "present"})
-            else:
-                missing.append({**rec, "gap_status": "missing"})
-        else:
-            # Try to extract SxE from filename if not already parsed
-            if season is None or episode is None:
-                m = re.search(r"(?i)\bS(\d{1,2})E(\d{1,3})\b", rec["file_name"])
-                if m:
-                    season = int(m.group(1))
-                    episode = int(m.group(2))
-
-            key = (nt, season, episode)
-            if key in tv_indexed:
-                present.append({**rec, "gap_status": "present"})
-            else:
-                title_exists = any(k[0] == nt for k in tv_indexed)
-                if title_exists:
-                    misplaced.append({**rec, "gap_status": "misplaced"})
-                else:
-                    missing.append({**rec, "gap_status": "missing"})
-
-    return {
-        "status": "success",
-        "source": "telegram",
-        "total": len(records),
-        "channels_scanned": len(channels),
-        "scan_errors": scan_errors,
-        "missing": len(missing),
-        "misplaced": len(misplaced),
-        "present": len(present),
-        "missing_files": missing,
-        "misplaced_files": misplaced,
-        "present_files": present[:50],
-    }
 
 
-async def gap_apply_api(payload: dict) -> dict:
-    """Trigger indexer.py --apply on only the gap files."""
-    import asyncio
-    import os
-    import re
-    import sys
-
-    gaps = payload.get("gaps") or []
-    if not gaps:
-        return {"status": "success", "message": "No gap files to apply.", "applied": 0}
-
-    # Write gaps to a temp TSV in filenames_report.txt format
-    gap_tsv = os.path.join(os.getcwd(), "gap_apply.tsv")
-    lines = ["media_type\tstorage\ttitle\tsxe\tstored_label\tsize\tsplit_flag\tfile_name"]
-    for g in gaps:
-        season = g.get("season")
-        episode = g.get("episode")
-        # Try to extract SxE from filename if not present
-        if (season is None or episode is None) and g.get("file_name"):
-            m = re.search(r"(?i)\bS(\d{1,2})E(\d{1,3})(?:\.(\d+))?\b", g["file_name"])
-            if m:
-                season = int(m.group(1))
-                episode = int(m.group(2))
-        sxe = ""
-        if season is not None and episode is not None:
-            sxe = f"S{season:02d}E{episode:02d}"
-        lines.append(
-            f"{g['media_type']}\tscan\t{g['title']}\t{sxe}\t\t\t\t{g['file_name']}"
-        )
-    with open(gap_tsv, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
-
-    # Run indexer.py --apply on just the gaps
-    env = os.environ.copy()
-    cmd = [
-        sys.executable,
-        "indexer.py",
-        "--dump",
-        gap_tsv,
-        "--apply",
-        "--concurrency",
-        "12",
-        "--delay",
-        "0.2",
-    ]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            cwd=os.getcwd(),
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=600)
-        return {
-            "status": "success" if proc.returncode == 0 else "error",
-            "applied": len(gaps),
-            "output": stdout.decode("utf-8", errors="replace")[-3000:],
-        }
-    except asyncio.TimeoutError:
-        return {
-            "status": "timeout",
-            "message": "Gap apply timed out after 10 minutes.",
-        }
-    except Exception as e:
-        LOGGER.error(f"[gap apply] Error: {e}")
-        return {"status": "error", "message": str(e)}
 
 

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}Dashboard - Telegram Stremio{% endblock %}
+{% block meta_description %}Server status, library counts and live streams for your Telegram Stremio addon.{% endblock %}
 
 {% block content %}
 <div class="space-y-8">
@@ -74,7 +75,6 @@
                 <div class="glass-panel overflow-hidden divide-y divide-border">
                     <a href="/media/manage?media_type=movie" class="list-row"><i class="fa-solid fa-film"></i><span><b>Movies</b><small>Organize and edit the library</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
                     <a href="/media/manage?media_type=tv" class="list-row"><i class="fa-solid fa-tv"></i><span><b>TV shows</b><small>Seasons, episodes and files</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
-                    <a href="/franchises" class="list-row"><i class="fa-solid fa-diagram-project"></i><span><b>Franchises</b><small>Anime that belong together, in watch order</small></span><i class="fa-solid fa-chevron-right chev"></i></a>
                 </div>
             </section>
 
@@ -199,7 +199,7 @@
     .poster-img { position: relative; aspect-ratio: 2 / 3; border-radius: 14px; overflow: hidden; background: var(--card-high); }
     .poster-img img { width: 100%; height: 100%; object-fit: cover; transition: transform .35s var(--ease); }
     .poster:hover .poster-img img { transform: scale(1.04); }
-    .poster-rating { position: absolute; top: 6px; right: 6px; padding: 2px 7px; border-radius: 99px; font-size: .72rem; color: #fff; background: rgba(0,0,0,.72); }
+    .poster-rating { position: absolute; top: 6px; right: 6px; padding: 2px 7px; border-radius: 99px; font-size: .72rem; font-variant-numeric: tabular-nums slashed-zero; color: #fff; background: rgba(0,0,0,.72); }
     .poster-title { margin-top: .5rem; font-size: .88rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .poster-sub { font-size: .78rem; color: var(--text-sec); }
 
@@ -219,7 +219,7 @@
     .ua-skel { height: 132px; border-radius: var(--radius); border: 1px solid var(--border); background: linear-gradient(90deg, var(--card) 25%, var(--card-high) 37%, var(--card) 63%); background-size: 400% 100%; animation: ua-shimmer 1.4s ease infinite; }
     @keyframes ua-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
     .ua-now { margin-top: .5rem; font-size: .82rem; color: var(--ok); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .ua-meta { margin-top: .75rem; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .35rem .75rem; font-size: .78rem; }
+    .ua-meta { margin-top: .75rem; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: .35rem .75rem; font-size: .78rem; font-variant-numeric: tabular-nums slashed-zero; }
     .ua-meta > span { display: flex; align-items: center; gap: .4rem; min-width: 0; color: var(--text-sec); }
     .ua-meta > span i { width: .9rem; text-align: center; font-size: .7rem; }
     .ua-meta > span span { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -294,9 +294,9 @@
     function getStatusBadge(status) {
         const n = String(status || '').toLowerCase();
         if (n === 'active') return { className: 'stream-badge-live', text: 'Live' };
-        if (n === 'cancelled') return { className: 'bg-yellow-500/15 text-yellow-300', text: 'Cancelled' };
-        if (n === 'completed' || n === 'finished') return { className: 'bg-green-500/15 text-green-300', text: 'Completed' };
-        if (n === 'failed' || n === 'error') return { className: 'bg-red-500/15 text-red-300', text: n.charAt(0).toUpperCase() + n.slice(1) };
+        if (n === 'cancelled') return { className: 'bg-warn/15 text-warn', text: 'Cancelled' };
+        if (n === 'completed' || n === 'finished') return { className: 'bg-ok/15 text-ok', text: 'Completed' };
+        if (n === 'failed' || n === 'error') return { className: 'bg-danger/15 text-danger', text: n.charAt(0).toUpperCase() + n.slice(1) };
         return { className: 'stream-badge-recent', text: n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Live' };
     }
 
@@ -323,7 +323,7 @@
                     </div>
                     <div class="flex flex-wrap items-center justify-end gap-1.5">
                         ${stream?.total_bytes > 0 ? cloudflareBadge(stream.source) : ''}
-                        <span class="text-[11px] px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 ${status.className}">${escapeHtml(status.text)}</span>
+                        <span class="text-xs px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 ${status.className}">${escapeHtml(status.text)}</span>
                     </div>
                 </div>
                 <div class="grid grid-cols-3 gap-2 mt-3 text-xs">
@@ -363,7 +363,7 @@
                 const href = `/media/edit?tmdb_id=${encodeURIComponent(x.tmdb_id)}&db_index=${encodeURIComponent(x.db_index)}&media_type=${type}`;
                 return `<a class="poster" href="${href}">
                     <div class="poster-img">
-                        ${x.poster ? `<img src="${escapeHtml(x.poster)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
+                        ${x.poster ? `<img src="${escapeHtml(x.poster)}" alt="" width="185" height="278" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
                         ${x.rating ? `<span class="poster-rating">★ ${Number(x.rating).toFixed(1)}</span>` : ''}
                     </div>
                     <p class="poster-title">${escapeHtml(x.title)}</p>

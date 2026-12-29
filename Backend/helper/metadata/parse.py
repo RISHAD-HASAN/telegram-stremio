@@ -553,6 +553,30 @@ def parse_media_name(name: str) -> dict:
 
     parsed["title"] = _restore_title_decimals(name, parsed.get("title"))
 
+    # PTN mistakes a WxH resolution (1920x1080, 1280x720) for an NxNN season
+    # (S20, S80) and drops 3+-digit episodes (S01E100 lands in excess), which
+    # collapsed whole seasons into a single SxxE01 entry. Undo both here,
+    # before the recovery logic below trusts PTN's season/episode.
+    if parsed.get("episode") is None:
+        _dim_m = re.search(r"(?<![0-9])(\d{3,4})[xX](\d{3,4})(?![0-9])", name)
+        if _dim_m and parsed.get("season") is not None:
+            _bogus_season = int(_dim_m.group(1)[-2:])
+            _explicit_m = re.search(r"(?i)\bs0*(\d{1,2})(?![0-9])", name)
+            _explicit_season = int(_explicit_m.group(1)) if _explicit_m else None
+            if parsed.get("season") == _bogus_season and _explicit_season != _bogus_season:
+                parsed["season"] = None
+        _sxe_m = re.search(r"(?i)\bs(\d{1,2})[._\s-]*e(\d{1,4})\b", name)
+        if _sxe_m:
+            parsed["season"] = int(_sxe_m.group(1))
+            parsed["episode"] = int(_sxe_m.group(2))
+    elif parsed.get("season") is None:
+        # PTN kept the episode but dropped the season ("S00.E02" -> E2
+        # with no season): borrow it from the explicit SxxExx token so
+        # specials route as S00Exx instead of movies.
+        _sxe_m = re.search(r"(?i)\bs(\d{1,2})[._\s-]*e(\d{1,4})\b", name)
+        if _sxe_m:
+            parsed["season"] = int(_sxe_m.group(1))
+
     # Name starts with the episode marker: there is no show title, only an
     # episode title. The caller needs an explicit id or a lookup.
     title_missing = bool(_LEADING_EPISODE_RE.match(name))
@@ -588,6 +612,13 @@ def parse_media_name(name: str) -> dict:
                     if ep_m and part_m.start() > ep_m.end():
                         is_after_ep = True
                         break
+            if not is_after_ep:
+                # A dash-bridged bare number before the Part token
+                # ("Frontier - 038 - ... Part 3") is an episode number,
+                # so "Part N" is episode-title text, not a season.
+                _bridge_m = re.search(r"(?i)\s-\s0*(\d{1,4})(?![0-9])", name[:part_m.start()])
+                if _bridge_m and int(_bridge_m.group(1)) > 0:
+                    is_after_ep = True
             if not is_after_ep:
                 parsed["season"] = int(part_m.group(1))
         else:
@@ -705,6 +736,10 @@ def parse_media_name(name: str) -> dict:
                 if _ep_int is not None and _ep_int > 0:
                     parsed["episode"] = _ep_int
 
+    # PTN knows no years from 2020 on and leaves them in the title ("Suzume 2022")
+    if parsed["title"] and parsed["year"]:
+        parsed["title"] = re.sub(rf"(?<=\w)\W+{parsed['year']}$", "", parsed["title"])
+
     if title_missing:
         parsed["title"] = None
         parsed["title_missing"] = True
@@ -737,6 +772,8 @@ _RES_BARE_TRAILING_RE = re.compile(
     r"(?i)(?<![\w])(?:240|360|480|576|720|1080|1440|2160|4320)(?![\w])"
     r"(?=(?:[\s._-]*(?:\.[a-z0-9]{2,4})?)$)"
 )
+# Colour depth in any spelling: "10bit", "10-Bit", "10.bit", "10 bits"
+_BIT_DEPTH_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:8|10|12)[\s._-]?bits?(?![A-Za-z0-9])")
 # Quality / codec / audio tokens
 _QUALITY_TOKEN_RE = re.compile(
     r"(?i)(?:\d{3,4}x\d{3,4}|web-?dl|blu-?ray|bluray|hdtv|hdrip|webrip|bdrip|brrip|"
@@ -809,6 +846,7 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
     cleaned = _RES_WITH_P_RE.sub(" ", cleaned)
     if not _RES_WITH_P_RE.search(name):
         cleaned = _RES_BARE_TRAILING_RE.sub(" ", cleaned)
+    cleaned = _BIT_DEPTH_RE.sub(" ", cleaned)
     cleaned = _QUALITY_TOKEN_RE.sub(" ", cleaned)
     # Strip years so 2021 is not treated as an episode
     cleaned = _YEAR_RE.sub(" ", cleaned)
@@ -832,7 +870,7 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
         return int(leading_zero[0])
 
     # 3. Number immediately following a dash or separator: "Bleach - 24 - Assemble!"
-    sep_m = re.search(r"(?i)[-–—]\s*0*(\d{1,4})\b", filename or "")
+    sep_m = re.search(r"(?i)[-–—]\s*0*(\d{1,4})\b", _BIT_DEPTH_RE.sub(" ", filename or ""))
     if sep_m:
         return int(sep_m.group(1))
 

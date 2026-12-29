@@ -291,8 +291,8 @@ class ByteStreamer:
                     LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
 
         cache_identity = None
-        if rewind_scope and chat_id is not None and message_id is not None and chunk_size == self.CHUNK_SIZE:
-            cache_identity = (rewind_scope, chat_id, message_id, *media_identity)
+        if rewind_scope and chat_id is not None and message_id is not None and chunk_size in (self.CHUNK_SIZE, 512 * 1024):
+            cache_identity = (rewind_scope, chat_id, message_id, chunk_size, *media_identity)
 
         async def fetch_chunk_with_retries(seq_idx: int, off: int) -> Tuple[int, Optional[bytes]]:
             cache_key = (*cache_identity, off) if cache_identity is not None else None
@@ -732,17 +732,9 @@ async def _speed_test_single_client(
                         "Speed-test fetch error client=%s offset=%s: %s",
                         client_index, offset, e,
                     )
-                    
-                finally:
-                    queue.task_done()
-        workers = [
-            asyncio.create_task(fetch_chunk_worker())
-            for _ in range(max_concurrent_chunks)
-        ]
-        
-        await queue.join()
-        for w in workers:
-            w.cancel()
+
+        # Not queue.join(): the workers leave offsets past the end of the file in the queue
+        await asyncio.gather(*(fetch_chunk_worker() for _ in range(max_concurrent_chunks)))
 
         dl_end = time.perf_counter()
         elapsed = dl_end - dl_start

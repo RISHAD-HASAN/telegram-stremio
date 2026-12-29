@@ -1,29 +1,28 @@
 import asyncio
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from Backend import __version__
+from Backend.config import Telegram
+from Backend.helper.exceptions import FileNotFound
+from Backend.helper.metadata.same_anime import mal_video_ids, same_anime
+from Backend.helper.personal import addon_url
+from Backend.helper.settings_manager import SettingsManager
 from Backend.fastapi.themes import get_theme, theme_key
 from Backend.fastapi.routes.api_routes import (
-    add_custom_catalog_item_api,
     apply_media_rescan_api,
-    auto_catalog_sync_status_api,
-    auto_sync_custom_catalogs_api,
     cancel_dbcheck_api,
     cancel_duplicate_check_api,
     cancel_scan_api,
-    clear_cache_api,
-    clear_stream_analytics_api,
-    create_custom_catalog_api,
     dbcheck_status_api,
     duplicate_check_status_api,
-    delete_custom_catalog_api,
     delete_media_api,
     delete_movie_quality_api,
     export_config_api,
@@ -34,9 +33,6 @@ from Backend.fastapi.routes.api_routes import (
     download_logs_api,
     get_admin_stats_api,
     get_db_stats_api,
-    get_auto_catalog_settings_api,
-    get_catalog_order_api,
-    update_catalog_order_api,
     get_user_activity_api,
     session_send_code_api,
     session_verify_code_api,
@@ -45,10 +41,7 @@ from Backend.fastapi.routes.api_routes import (
     session_disconnect_api,
     session_reconnect_api,
     session_remove_api,
-    get_custom_catalog_items_api,
     get_dead_links_api,
-    get_media_visibility_api,
-    get_stream_analytics_api,
     get_settings_api,
     get_logs_api,
     get_manual_session_api,
@@ -61,19 +54,13 @@ from Backend.fastapi.routes.api_routes import (
     search_manual_session_api,
     set_manual_session_api,
     health_api,
-    health_report_api,
-    version_status_api,
     setup_status_api,
     export_m3u_playlist_api,
-    list_custom_catalogs_api,
     list_media_api,
     manual_add_media_api,
-    list_manual_add_catalogs_api,
     resolve_manual_metadata_api,
     purge_dead_links_api,
     purge_duplicates_api,
-    consolidate_multiparts_api,
-    remove_custom_catalog_item_api,
     resolve_telegram_api,
     resolve_subtitle_api,
     list_subtitle_languages_api,
@@ -82,58 +69,22 @@ from Backend.fastapi.routes.api_routes import (
     remove_subtitle_api,
     restart_app_api,
     scan_status_api,
-    search_catalog_media_api,
-    set_media_visibility_api,
     search_media_rescan_api,
     speed_test_api,
     speed_test_stream_api,
     start_dbcheck_api,
     start_duplicate_check_api,
     start_scan_api,
-    start_scan_range_api,
     reset_scan_api,
     generate_batch_captions_api,
     search_anilist_api,
-    sync_anilist_metadata_api,
-    bulk_sync_anilist_api,
-    inspect_nyaa_api,
-    execute_nyaa_api,
-    sync_jellyfin_api,
-    download_jellyfin_library_api,
-    sync_all_server_api,
-    get_auto_sync_status_api,
-    update_auto_catalog_settings_api,
-    update_custom_catalog_api,
     update_media_api,
     update_settings_api,
-    gap_check_api,
-    gap_apply_api,
-)
-from Backend.fastapi.routes.franchise_routes import (
-    add_franchise_member_api,
-    create_franchise_api,
-    delete_franchise_api,
-    detect_franchises_api,
-    detect_status_api,
-    export_franchise_m3u_api,
-    get_franchise_api,
-    list_franchises_api,
-    media_franchises_api,
-    preview_franchise_order_api,
-    remove_franchise_member_api,
-    reset_franchise_order_api,
-    save_franchise_order_api,
-    update_franchise_api,
 )
 from Backend.fastapi.routes.stream_routes import decay_client_failures
 from Backend.fastapi.routes.stream_routes import router as stream_router
 from Backend.fastapi.routes.stremio_routes import router as stremio_router
-from Backend.fastapi.routes.webdav_routes import router as webdav_router
-from Backend.fastapi.routes.cf_routes import router as cf_router
 from Backend.fastapi.routes.template_routes import (
-    admin_dashboard_page,
-    custom_catalogs_page,
-    franchises_page,
     dashboard_page,
     edit_media_page,
     login_page,
@@ -147,7 +98,8 @@ from Backend.fastapi.routes.template_routes import (
 from Backend.fastapi.security.credentials import require_auth
 from Backend.pyrofork.bot import work_loads_summary
 
-templates = Jinja2Templates(directory="Backend/fastapi/templates")
+HERE = Path(__file__).parent
+templates = Jinja2Templates(directory=HERE / "templates")
 
 
 @asynccontextmanager
@@ -155,8 +107,6 @@ async def lifespan(app: FastAPI):
     tasks = [
         asyncio.create_task(decay_client_failures()),
     ]
-    from Backend.helper.version_check import version_check_loop
-    tasks.append(asyncio.create_task(version_check_loop()))
     try:
         yield
     finally:
@@ -227,7 +177,7 @@ class SettleHeadersMiddleware:
 app.add_middleware(SettleHeadersMiddleware)
 
 try:
-    app.mount("/static", StaticFiles(directory="Backend/fastapi/static"), name="static")
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 except Exception:
     pass
 
@@ -235,8 +185,6 @@ except Exception:
 # Streaming and Stremio routers
 app.include_router(stream_router)
 app.include_router(stremio_router)
-app.include_router(webdav_router)
-app.include_router(cf_router)
 
 
 # Background tasks started on boot.
@@ -364,17 +312,11 @@ async def open_in_app(app_name: str, media_type: str, content_id: str):
 async def root(request: Request, _: bool = Depends(require_auth)):
     return await dashboard_page(request, _)
 
-@app.get("/admin/dashboard", response_class=HTMLResponse)
-async def admin_dashboard(request: Request, _: bool = Depends(require_auth)):
-    return await admin_dashboard_page(request, _)
 
 @app.get("/media/manage", response_class=HTMLResponse)
 async def media_management(request: Request, media_type: str = "movie", custom: bool = False, _: bool = Depends(require_auth)):
     return await media_management_page(request, media_type, custom, _)
 
-@app.get("/catalogs", response_class=HTMLResponse)
-async def custom_catalogs(request: Request, _: bool = Depends(require_auth)):
-    return await custom_catalogs_page(request, _)
 
 @app.get("/media/edit", response_class=HTMLResponse)
 async def edit_media(request: Request, tmdb_id: int, db_index: int, media_type: str, _: bool = Depends(require_auth)):
@@ -426,75 +368,28 @@ async def export_media_m3u_playlist(
     episode: int | None = Query(None),
     quality_id: str | None = Query(None),
     token: str | None = Query(None),
+    _: bool = Depends(require_auth),
 ):
     return await export_m3u_playlist_api(tmdb_id, db_index, media_type, season, episode, quality_id, token)
 
-@app.get("/api/media/playlist/franchise.m3u8")
-@app.get("/api/media/playlist/franchise.m3u")
-@app.get("/media/playlist/franchise.m3u")
-async def export_franchise_m3u_playlist(
-    franchise_id: str,
-    order: str | None = Query(None, pattern="^(default|recommended|release|chronological|custom)$"),
-    quality: str | None = Query(None, max_length=40),
-    token: str | None = Query(None),
-):
-    return await export_franchise_m3u_api(franchise_id, order, quality, token)
 
-@app.get("/franchises", response_class=HTMLResponse)
-async def franchises(request: Request, _: bool = Depends(require_auth)):
-    return await franchises_page(request, _)
 
-@app.get("/api/franchises")
-async def list_franchises(query: str = Query(""), _: bool = Depends(require_auth)):
-    return await list_franchises_api(query)
 
-@app.post("/api/franchises")
-async def create_franchise(payload: dict, _: bool = Depends(require_auth)):
-    return await create_franchise_api(payload)
 
-@app.post("/api/franchises/detect")
-async def detect_franchises(payload: dict | None = None, _: bool = Depends(require_auth)):
-    return await detect_franchises_api(payload)
 
-@app.get("/api/franchises/detect/status")
-async def detect_franchises_status(_: bool = Depends(require_auth)):
-    return await detect_status_api()
 
-@app.get("/api/franchises/by-media")
-async def franchises_of_media(tmdb_id: int, media_type: str = Query("tv", pattern="^(movie|tv)$"), _: bool = Depends(require_auth)):
-    return await media_franchises_api(tmdb_id, media_type)
 
-@app.get("/api/franchises/{franchise_id}")
-async def get_franchise(franchise_id: str, order: str | None = Query(None), _: bool = Depends(require_auth)):
-    return await get_franchise_api(franchise_id, order)
 
-@app.put("/api/franchises/{franchise_id}")
-async def update_franchise(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
-    return await update_franchise_api(franchise_id, payload)
 
-@app.delete("/api/franchises/{franchise_id}")
-async def delete_franchise(franchise_id: str, _: bool = Depends(require_auth)):
-    return await delete_franchise_api(franchise_id)
 
-@app.post("/api/franchises/{franchise_id}/preview")
-async def preview_franchise_order(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
-    return await preview_franchise_order_api(franchise_id, payload)
 
-@app.put("/api/franchises/{franchise_id}/orders/{order_type}")
-async def save_franchise_order(franchise_id: str, order_type: str, payload: dict, _: bool = Depends(require_auth)):
-    return await save_franchise_order_api(franchise_id, order_type, payload)
 
-@app.delete("/api/franchises/{franchise_id}/orders/{order_type}")
-async def reset_franchise_order(franchise_id: str, order_type: str, _: bool = Depends(require_auth)):
-    return await reset_franchise_order_api(franchise_id, order_type)
 
-@app.post("/api/franchises/{franchise_id}/titles")
-async def add_franchise_member(franchise_id: str, payload: dict, _: bool = Depends(require_auth)):
-    return await add_franchise_member_api(franchise_id, payload)
 
-@app.delete("/api/franchises/{franchise_id}/titles/{media_type}/{tmdb_id}")
-async def remove_franchise_member(franchise_id: str, media_type: str, tmdb_id: int, _: bool = Depends(require_auth)):
-    return await remove_franchise_member_api(franchise_id, media_type, tmdb_id)
+
+
+
+
 
 @app.post("/api/admin/tools/caption-helper")
 async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(require_auth)):
@@ -504,40 +399,16 @@ async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(requ
 async def search_anilist_endpoint(query: str, year: int | None = Query(None), _: bool = Depends(require_auth)):
     return await search_anilist_api(query, year)
 
-@app.post("/api/media/anime/anilist/sync")
-async def sync_anilist_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await sync_anilist_metadata_api(payload)
-
-@app.post("/api/admin/tools/anime/bulk-sync")
-async def bulk_sync_anilist_endpoint(_: bool = Depends(require_auth)):
-    return await bulk_sync_anilist_api()
-
-@app.post("/api/tools/nyaa/inspect")
-async def inspect_nyaa_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await inspect_nyaa_api(payload)
-
-@app.post("/api/tools/nyaa/execute")
-async def execute_nyaa_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await execute_nyaa_api(payload)
-
-@app.post("/api/tools/jellyfin/sync")
-async def sync_jellyfin_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await sync_jellyfin_api(payload)
 
 
-@app.get("/api/tools/jellyfin/download")
-async def download_jellyfin_endpoint(token: str = Query(""), include_nfos: bool = Query(True), _: bool = Depends(require_auth)):
-    return await download_jellyfin_library_api(token, include_nfos)
 
 
-@app.post("/api/tools/sync_all")
-async def sync_all_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await sync_all_server_api(payload)
 
 
-@app.get("/api/tools/sync_all/status")
-async def sync_all_status_endpoint(_: bool = Depends(require_auth)):
-    return await get_auto_sync_status_api()
+
+
+
+
 
 @app.get("/api/system/workloads")
 async def get_workloads(_: bool = Depends(require_auth)):
@@ -550,29 +421,17 @@ async def get_workloads(_: bool = Depends(require_auth)):
 async def get_system_stats(_: bool = Depends(require_auth)):
     return await get_system_stats_api()
 
-@app.get("/api/admin/system-stats")
-async def admin_system_stats(_: bool = Depends(require_auth)):
-    return await get_admin_stats_api()
 
-@app.post("/api/admin/clear-cache")
-async def clear_cache(_: bool = Depends(require_auth)):
-    return await clear_cache_api()
 
 @app.get("/api/admin/dead-links")
 async def get_dead_links(_: bool = Depends(require_auth)):
     return await get_dead_links_api()
 
-@app.get("/api/admin/stream-analytics")
-async def get_stream_analytics(_: bool = Depends(require_auth)):
-    return await get_stream_analytics_api()
 
 @app.get("/api/admin/user-activity")
 async def get_user_activity(page: int = 1, per_page: int = 5, _: bool = Depends(require_auth)):
     return await get_user_activity_api(page, per_page)
 
-@app.post("/api/admin/clear-analytics")
-async def clear_analytics(_: bool = Depends(require_auth)):
-    return await clear_stream_analytics_api()
 
 @app.get("/api/system/speedtest")
 async def speed_test(
@@ -623,9 +482,6 @@ async def resolve_telegram(payload: dict, _: bool = Depends(require_auth)):
 async def manual_add_media(payload: dict, _: bool = Depends(require_auth)):
     return await manual_add_media_api(payload)
 
-@app.get("/api/media/manual-add/catalogs")
-async def manual_add_catalogs(_: bool = Depends(require_auth)):
-    return await list_manual_add_catalogs_api()
 
 @app.get("/api/media/manual-add/resolve-meta")
 async def manual_add_resolve_meta(media_type: str, selected_id: str, _: bool = Depends(require_auth)):
@@ -655,100 +511,21 @@ async def remove_subtitle_route(payload: dict, _: bool = Depends(require_auth)):
 
 
 # Custom catalog management
-@app.get("/api/custom-catalogs")
-async def list_custom_catalogs(
-    tmdb_id: int | None = None,
-    db_index: int | None = None,
-    media_type: str | None = None,
-    _: bool = Depends(require_auth)
-):
-    return await list_custom_catalogs_api(tmdb_id, db_index, media_type)
 
-@app.post("/api/custom-catalogs")
-async def create_custom_catalog(payload: dict, _: bool = Depends(require_auth)):
-    return await create_custom_catalog_api(payload)
 
-@app.put("/api/custom-catalogs/{catalog_id}")
-async def update_custom_catalog(catalog_id: str, payload: dict, _: bool = Depends(require_auth)):
-    return await update_custom_catalog_api(catalog_id, payload)
 
-@app.delete("/api/custom-catalogs/{catalog_id}")
-async def delete_custom_catalog(catalog_id: str, _: bool = Depends(require_auth)):
-    return await delete_custom_catalog_api(catalog_id)
 
-@app.post("/api/custom-catalogs/media-visibility")
-async def set_media_visibility(payload: dict, _: bool = Depends(require_auth)):
-    return await set_media_visibility_api(payload)
 
-@app.get("/api/custom-catalogs/media-visibility")
-async def get_media_visibility(
-    tmdb_id: int,
-    db_index: int,
-    media_type: str = Query("movie", pattern="^(movie|tv|series)$"),
-    _: bool = Depends(require_auth)
-):
-    return await get_media_visibility_api(tmdb_id, db_index, media_type)
 
-@app.get("/api/custom-catalogs/search-media")
-async def search_catalog_media(
-    query: str,
-    media_type: str = Query("movie", pattern="^(movie|tv)$"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(12, ge=1, le=50),
-    _: bool = Depends(require_auth)
-):
-    return await search_catalog_media_api(query, media_type, page, page_size)
 
-@app.post("/api/custom-catalogs/auto-sync")
-async def auto_sync_custom_catalogs(
-    force_refresh: bool = Query(False),
-    _: bool = Depends(require_auth)
-):
-    return await auto_sync_custom_catalogs_api(force_refresh)
 
-@app.get("/api/custom-catalogs/auto-sync/status")
-async def auto_catalog_sync_status(_: bool = Depends(require_auth)):
-    return await auto_catalog_sync_status_api()
 
-@app.get("/api/custom-catalogs-order")
-async def get_catalog_order_route(_: bool = Depends(require_auth)):
-    return await get_catalog_order_api()
 
-@app.put("/api/custom-catalogs-order")
-async def update_catalog_order_route(payload: dict, _: bool = Depends(require_auth)):
-    return await update_catalog_order_api(payload)
 
-@app.get("/api/custom-catalogs/auto-sync/settings")
-async def get_auto_catalog_settings_route(_: bool = Depends(require_auth)):
-    return await get_auto_catalog_settings_api()
 
-@app.put("/api/custom-catalogs/auto-sync/settings")
-async def update_auto_catalog_settings_route(payload: dict, _: bool = Depends(require_auth)):
-    return await update_auto_catalog_settings_api(payload)
 
-@app.get("/api/custom-catalogs/{catalog_id}/items")
-async def get_custom_catalog_items(
-    catalog_id: str,
-    media_type: str | None = Query(None, pattern="^(movie|tv)$"),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(24, ge=1, le=100),
-    _: bool = Depends(require_auth)
-):
-    return await get_custom_catalog_items_api(catalog_id, media_type, page, page_size)
 
-@app.post("/api/custom-catalogs/{catalog_id}/items")
-async def add_custom_catalog_item(catalog_id: str, payload: dict, _: bool = Depends(require_auth)):
-    return await add_custom_catalog_item_api(catalog_id, payload)
 
-@app.delete("/api/custom-catalogs/{catalog_id}/items")
-async def remove_custom_catalog_item(
-    catalog_id: str,
-    tmdb_id: int,
-    db_index: int,
-    media_type: str = Query("movie", pattern="^(movie|tv)$"),
-    _: bool = Depends(require_auth)
-):
-    return await remove_custom_catalog_item_api(catalog_id, tmdb_id, db_index, media_type)
 
 
 # Settings
@@ -774,11 +551,22 @@ async def formatter_preview(payload: dict, _: bool = Depends(require_auth)):
     return {"name": render(tpl["name"], pv), "description": render(tpl["description"], pv)}
 
 
-@app.post("/api/admin/settings/cf-test")
-async def admin_settings_cf_test(payload: dict, _: bool = Depends(require_auth)):
-    from Backend.helper.cf_stream import test_worker
-    return await test_worker(str(payload.get("url") or ""), str(payload.get("secret") or ""))
 
+
+# The Nuvio app installs this add-on by itself
+@app.get("/api/admin/addon-url")
+async def own_addon_url(_: bool = Depends(require_auth)):
+    return {"url": addon_url(SettingsManager.current().base_url)}
+
+# The Nuvio app reports watched anime to trackers that only know MyAnimeList ids
+@app.post("/api/admin/mal-ids")
+async def mal_ids(video_ids: list[str] = Body(...), _: bool = Depends(require_auth)):
+    return await mal_video_ids(video_ids)
+
+# The Nuvio app shows an anime as watched in every catalog, whatever id each one uses
+@app.post("/api/admin/same-anime")
+async def same_anime_ids(ids: list[str] = Body(...), _: bool = Depends(require_auth)):
+    return await same_anime(ids)
 
 # Telegram user session login (replaces manual USER_SESSION_STRING)
 @app.get("/api/admin/settings/session")
@@ -819,13 +607,7 @@ async def admin_db_stats(_: bool = Depends(require_auth)):
 async def admin_health(_: bool = Depends(require_auth)):
     return await health_api()
 
-@app.get("/api/admin/health/report")
-async def admin_health_report(fresh: bool = Query(False), _: bool = Depends(require_auth)):
-    return await health_report_api(force=fresh)
 
-@app.get("/api/admin/version")
-async def admin_version(force: bool = Query(False), _: bool = Depends(require_auth)):
-    return await version_status_api(force=force)
 
 @app.get("/api/admin/setup-status")
 async def admin_setup_status(_: bool = Depends(require_auth)):
@@ -907,9 +689,6 @@ async def tools_manual_session_clear(_: bool = Depends(require_auth)):
 async def tools_scan_start(payload: dict, _: bool = Depends(require_auth)):
     return await start_scan_api(payload)
 
-@app.post("/api/admin/tools/scan/range")
-async def tools_scan_range(payload: dict, _: bool = Depends(require_auth)):
-    return await start_scan_range_api(payload)
 
 @app.post("/api/admin/tools/scan/reset")
 async def tools_scan_reset(payload: dict = None, _: bool = Depends(require_auth)):
@@ -955,27 +734,24 @@ async def tools_duplicates_status(_: bool = Depends(require_auth)):
 async def tools_duplicates_purge(payload: dict | None = None, _: bool = Depends(require_auth)):
     return await purge_duplicates_api(payload)
 
-@app.post("/api/admin/tools/consolidate-multiparts")
-async def tools_consolidate_multiparts(_: bool = Depends(require_auth)):
-    return await consolidate_multiparts_api()
 
 
-# Gap reconciliation routes
-@app.post("/api/admin/tools/gap/check")
-async def tools_gap_check(payload: dict, _: bool = Depends(require_auth)):
-    return await gap_check_api(payload)
+# The Nuvio app has these settings in its own window, so the web pages do not exist there
+if Telegram.APP_KEY:
+    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "response_class", None) is not HTMLResponse]
 
 
-@app.post("/api/admin/tools/gap/apply")
-async def tools_gap_apply(payload: dict, _: bool = Depends(require_auth)):
-    return await gap_apply_api(payload)
+# The Telegram post behind a link was deleted or holds no media
+@app.exception_handler(FileNotFound)
+async def missing_file_handler(request: Request, exc: FileNotFound):
+    return JSONResponse(status_code=404, content={"detail": "This file is no longer on Telegram"})
 
 
 @app.exception_handler(401)
 async def auth_exception_handler(request: Request, exc):
     # API / stream / WebDAV clients must receive a real 401, not an HTML login redirect.
     path = request.url.path or ""
-    if path.startswith(("/webdav", "/dl/", "/sub/", "/stremio/", "/api/", "/thumb/", "/stream/stats")):
+    if path.startswith(("/dl/", "/sub/", "/stremio/", "/api/", "/thumb/", "/stream/stats")):
         from fastapi.responses import JSONResponse
         detail = getattr(exc, "detail", "Unauthorized")
         headers = {}

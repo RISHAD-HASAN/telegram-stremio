@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import traceback
+from datetime import date
 
 import Backend
 from Backend.helper.encrypt import encode_string
@@ -12,8 +13,10 @@ from Backend.helper.metadata.common import (
     extract_id_link,
     format_imdb_images,
     format_tmdb_image,
+    logo_from_imdb,
     split_default_id,
 )
+from Backend.helper.metadata.page_numbers import OWN_IMDB_PAGE
 from Backend.helper.metadata.parse import apply_combined_override
 from Backend.helper.metadata.plan import (
     SKIP_COMBINED_NO_SEASON,
@@ -244,6 +247,54 @@ def _watch_after_label(watch_after: dict) -> str:
     return f"S{int(season):02d}E{episode:02d}" if season else f"episode {episode}"
 
 
+def _days_apart(a: str, b: str) -> int:
+    return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+
+async def _number_as_on_page(result: dict) -> dict:
+    """Give an episode the number it has on its IMDb page.
+
+    Players ask for a file by these numbers (page_numbers.py has the exception).
+    TVDB cuts "Naruto Shippuden" into other seasons, and "Tom and Jerry" has
+    the seasons 1940, 1950 and 1960 there.
+    """
+    imdb_id, season, episode = result["imdb_id"], result.get("season_number"), result.get("episode_number")
+    if result.get("media_type") != "tv" or not season or not episode or not imdb_id.startswith("tt"):
+        return result
+    own_page = OWN_IMDB_PAGE.get((imdb_id, int(season)))
+    number = int(episode) if own_page else result.get("absolute_episode")
+    # Not above the episode number in a later season: it counts from the start of that season
+    if not number or (not own_page and int(season) > 1 and number <= int(episode)):
+        return result
+    page = await cinemeta.regular_episodes(own_page or imdb_id)
+    if number > len(page):
+        return result
+    new_season, new_episode, aired, _ = page[number - 1]
+    if own_page:
+        other = await resolve_series(
+            result["title"], new_season, new_episode, result["encoded_string"],
+            quality=result.get("quality"), default_id=own_page,
+        )
+        # A file is added to the title that has its Kitsu id: that is the old show's
+        return {**result, "kitsu_id": None, "original_title": None, **other} if other else result
+
+    current = {(s, e): day for s, e, day, _ in page}.get((int(season), int(episode)))
+    if current is not None:
+        # A number can also count from another season on; the air date tells
+        try:
+            released = str(result.get("episode_released") or "")[:10]
+            if _days_apart(released, aired) > _days_apart(released, current):
+                return result
+        except ValueError:
+            return result
+    result["season_number"], result["episode_number"] = new_season, new_episode
+    if _GENERIC_EPISODE_TITLE_RE.fullmatch((result.get("episode_title") or "").strip()):
+        found = await cinemeta.cached_season(imdb_id, new_season, new_episode) or {}
+        result["episode_title"] = found.get("title") or result["episode_title"]
+        result["episode_released"] = result.get("episode_released") or found.get("released") or ""
+    return result
+
+
 async def _resolve_plan(
     plan, filename, channel, msg_id, default_id, anime_channel, encoded_string=None,
 ) -> dict | None:
@@ -362,6 +413,15 @@ async def _resolve_plan(
             result["part_number"] = part_number
         if result:
             ensure_media_ids(result, seed=str(result.get("title") or ""))
+            # Kitsu often has no IMDb id; the watch history and MyAnimeList need it
+            if not result["imdb_id"].startswith("tt"):
+                result["imdb_id"] = await tmdb.external_imdb_id(result["media_type"], result["tmdb_id"]) or result["imdb_id"]
+                result["logo"] = result.get("logo") or logo_from_imdb(result["imdb_id"])
+            if not combined:
+                try:
+                    result = await _number_as_on_page(result)
+                except Exception as e:
+                    LOGGER.warning(f"Could not compare the number of {filename} with its IMDb page: {e}")
         return result
     except Exception as e:
         LOGGER.error(f"Error while fetching metadata for {filename}: {e}\n{traceback.format_exc()}")
@@ -477,7 +537,13 @@ async def _search_candidates(query: str, media_type: str, year: int | None = Non
     except Exception as e:
         LOGGER.warning(f"TMDb {media_type} candidate search failed for '{query}': {e}")
 
-    return results[:limit]
+    results = results[:limit]
+    # A plain number can be a title ("1917") or a TMDB id
+    if query.isdecimal() and ("tmdb", query) not in seen:
+        candidate = await _resolve_id_candidate(query, media_type)
+        if candidate and candidate["title"]:
+            results.append(candidate)
+    return results
 
 
 async def search_movie_candidates(query: str, year: int | None = None, limit: int = 8) -> list[dict]:

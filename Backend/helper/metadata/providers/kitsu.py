@@ -225,6 +225,11 @@ async def _search_scored(
                 elif row_subtype in ("movie", "music"):
                     # Prefer TV for series searches
                     continue
+                # Another title with a similar name. A series can be older than
+                # the year in a file name (a later season), but not newer.
+                newer = (_start_year(attrs) or year) - year if year else 0
+                if newer > 1 or ((movie or film_like) and newer < -1):
+                    continue
                 usable.append(row)
                 score = _title_score(title, attrs)
                 if year and _start_year(attrs) == year:
@@ -390,6 +395,9 @@ def _common_payload(row: dict, doc: dict, title: str) -> dict:
     imdb_id = mappings.get("imdb_id")
     # Prefer English display title; keep original/romaji separately for search
     english = titles.get("en") or titles.get("en_us") or titles.get("en_jp") or ""
+    # Kitsu calls "Suzume" "Sparrow's Door Tightening"; the name nearest to the file name wins
+    official = ((doc or {}).get("titles") or {}).get("en") or ""
+    english = max(english, official, key=lambda name: _fuzzy(_normalize(title), _normalize(name)))
     original = (
         attrs.get("canonicalTitle")
         or titles.get("ja_jp")
@@ -1639,11 +1647,11 @@ async def fetch_anime_tv(
 
 
 async def fetch_anime_movie(title, encoded_string, year=None, quality=None) -> Optional[dict]:
-    row, score = await _search_scored(title, movie=True)
+    row, score = await _search_scored(title, movie=True, year=year)
     if score < KITSU_MOVIE_CONFIDENT:
         # TV films and one-off releases are often typed special, OVA or ONA
         # on Kitsu and never show up in a movie-only search.
-        other, other_score = await _search_scored(title, film_like=True)
+        other, other_score = await _search_scored(title, film_like=True, year=year)
         if other is not None and other_score > score:
             row = other
     if not row:

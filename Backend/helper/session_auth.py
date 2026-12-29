@@ -3,6 +3,8 @@ import time
 
 from pyrogram import Client
 from pyrogram.errors import (
+    ApiIdInvalid,
+    AuthKeyDuplicated,
     BadRequest,
     FloodWait,
     PasswordHashInvalid,
@@ -10,12 +12,13 @@ from pyrogram.errors import (
     PhoneCodeInvalid,
     PhoneNumberInvalid,
     SessionPasswordNeeded,
+    Unauthorized,
 )
 
 import Backend.pyrofork.bot as botmod
 from Backend import db
 from Backend.config import Telegram
-from Backend.helper import global_search, task_manager
+from Backend.helper import task_manager
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.logger import LOGGER
 
@@ -76,12 +79,15 @@ async def get_active_session_string() -> str:
 
 async def _activate(session_string: str) -> None:
     try:
-        if botmod.Userbot is None:
+        if Telegram.LOGIN_MODE:
+            from Backend.pyrofork.clients import start_login as start_login_client
+            await start_login_client(session_string)
+        elif botmod.Userbot is None:
             botmod.build_userbot(session_string)
             await botmod.Userbot.start()
             botmod.Userbot.username = getattr(botmod.Userbot.me, "username", None)
             LOGGER.info("Userbot session activated live from stored session.")
-        for mod in (global_search, task_manager):
+        for mod in (task_manager,):
             try:
                 mod._userbot_session_dead = False
             except Exception:
@@ -90,19 +96,33 @@ async def _activate(session_string: str) -> None:
         LOGGER.warning(f"[SESSION] Live Userbot activation failed (restart to apply): {e}")
 
 
-# The Cloudflare Worker streams global results with this session; tell it to reload
-def _sync_worker() -> None:
-    from Backend.helper.cf_stream import sync_worker_soon
-    sync_worker_soon()
-
-
 async def _deactivate() -> None:
+    if Telegram.LOGIN_MODE:
+        from Backend.pyrofork.clients import stop_all_clients
+        await stop_all_clients()
+        return
     try:
         if botmod.Userbot is not None:
             await botmod.Userbot.stop()
     except Exception:
         pass
     botmod.Userbot = None
+
+
+# Login mode at startup. Without a usable login the server still runs, so that
+# the user can log in; a network error is raised, because the login is fine.
+async def start_stored_login() -> None:
+    from Backend.pyrofork.clients import start_login as start_login_client
+    session_string = await get_active_session_string()
+    if not session_string:
+        LOGGER.info("Not logged in to Telegram yet: log in under Settings.")
+        return
+    try:
+        await start_login_client(session_string)
+        LOGGER.info("Logged in to Telegram with the stored login.")
+    except (Unauthorized, AuthKeyDuplicated) as e:
+        LOGGER.warning(f"Telegram ended this login, log in again: {e}")
+        await remove_session()
 
 
 async def start_login(phone: str) -> dict:
@@ -117,6 +137,9 @@ async def start_login(phone: str) -> dict:
     await client.connect()
     try:
         sent = await client.send_code(phone)
+    except ApiIdInvalid:
+        await client.disconnect()
+        raise ValueError("Telegram does not know this API ID and API hash. Copy both again from https://my.telegram.org.")
     except (PhoneNumberInvalid, BadRequest):
         await client.disconnect()
         raise ValueError("That phone number was rejected by Telegram. Check the country code and try again.")
@@ -175,7 +198,6 @@ async def _finalize(login_id: str) -> dict:
         pass
     await _store_session(session_string, profile)
     await _activate(session_string)
-    _sync_worker()
     return {"status": "ok", "profile": profile}
 
 
@@ -185,7 +207,7 @@ async def get_session_status() -> dict:
         return {"connected": False, "profile": None}
     return {
         "connected": bool(doc.get("active")),
-        "live": botmod.Userbot is not None,
+        "live": 0 in botmod.multi_clients if Telegram.LOGIN_MODE else botmod.Userbot is not None,
         "profile": {
             "name": doc.get("name"),
             "username": doc.get("username"),

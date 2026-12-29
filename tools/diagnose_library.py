@@ -65,7 +65,7 @@ def _classify(parsed: dict, indexed: Optional[dict]) -> list[dict]:
             "code": "FILE_NOT_INDEXED",
             "severity": "HIGH",
             "message": "File name is in the export but not in the MongoDB library.",
-            "fix": "Index the post again, for example with /scan_files.",
+            "fix": "Index the post again, by re-indexing that file with the bot tools.",
         })
         return issues
 

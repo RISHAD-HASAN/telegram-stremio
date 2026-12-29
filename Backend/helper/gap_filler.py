@@ -2,12 +2,12 @@
 
 Three steps, each usable on its own:
 
-  1. find_gaps:    compare every indexed show with its public episode list
-  2. search_gaps:  search the user session's chats (private, groups, channels)
+  1. gap listing (removed)    compare every indexed show with its public episode list
+  2. gap search (removed)  search the user session's chats (private, groups, channels)
                    for files that would be indexed into a missing slot
-  3. fill_gaps:    copy the best file of every found slot into the channel
+  3. gap fill (removed)    copy the best file of every found slot into the channel
                    that already holds the show, where it is indexed as usual
-     fill_gaps_sorted: the same, and the show's later posts are posted again
+     gap fill (removed) the same, and the show's later posts are posted again
                    after the new file so the channel stays in episode order
 
 A file counts as a match only when the normal metadata pipeline resolves its
@@ -333,26 +333,6 @@ async def _tv_docs(database) -> List[Tuple[str, dict]]:
     return docs
 
 
-async def find_gaps(database, title_filter: str = "", today: Optional[str] = None) -> List[Show]:
-    """Every indexed show with missing episodes, sorted by title."""
-    wanted = _words(title_filter)
-    shows: List[Show] = []
-    for db_key, doc in await _tv_docs(database):
-        if wanted and not set(wanted) <= set(_words(" ".join(
-            str(doc.get(k) or "") for k in ("title", "title_english", "original_title")
-        ))):
-            continue
-        try:
-            show = await show_gaps(doc, today, db_key)
-        except Exception as e:
-            LOGGER.warning(f"[GAPS] Could not check '{doc.get('title')}': {e}")
-            continue
-        if show:
-            shows.append(show)
-    shows.sort(key=lambda s: s.title.lower())
-    return shows
-
-
 def _message_names(message) -> Tuple[str, str]:
     """(name used for indexing, raw file name) of a media message."""
     media = getattr(message, "video", None) or getattr(message, "document", None)
@@ -521,28 +501,6 @@ def _default_channel() -> Optional[int]:
     return None
 
 
-async def search_gaps(
-    userbot,
-    shows: List[Show],
-    progress: Optional[Callable[[int, int, str], "asyncio.Future"]] = None,
-) -> List[Tuple[Show, Dict[Tuple[int, int], List[Candidate]]]]:
-    skip = _skip_chats()
-    results = []
-    for index, show in enumerate(shows, 1):
-        if progress:
-            try:
-                await progress(index, len(shows), show.title)
-            except Exception:
-                pass
-        try:
-            found = await search_show(userbot, show, skip)
-        except Exception as e:
-            LOGGER.warning(f"[GAPS] Search failed for '{show.title}': {e}")
-            found = {}
-        results.append((show, found))
-    return results
-
-
 async def _copy(userbot, target: int, from_chat: int, msg_id: int):
     """Copy one post, waiting out flood limits. Returns the new message."""
     from pyrogram.errors import FloodWait
@@ -560,16 +518,6 @@ async def _copy(userbot, target: int, from_chat: int, msg_id: int):
             if attempt == 5 or wait > 900:
                 raise RuntimeError(f"flood wait {wait}s")
             await asyncio.sleep(wait + 1)
-
-
-async def fill_gaps(userbot, results) -> Tuple[int, List[str]]:
-    """Copy the best file of every found slot into the show's channel. Returns (copied, errors)."""
-    copied, errors = 0, []
-    for show, found in results:
-        done, problems = await _fill_show(userbot, show, found)
-        copied += done
-        errors += problems
-    return copied, errors
 
 
 async def _fill_show(userbot, show: Show, found) -> Tuple[int, List[str]]:
@@ -616,48 +564,6 @@ def is_repost(message) -> bool:
     for key in [k for k, until in _reposting.items() if until < now]:
         _reposting.pop(key, None)
     return any(key in _reposting for key in _repost_keys(message))
-
-
-def repost_plan(show: Show, found) -> Tuple[Optional[list], str]:
-    """Posting order that puts the found files in front of the show's later posts.
-
-    Returns (steps, reason). steps is None when nothing has to move (the reason
-    is empty) or when the show cannot be sorted (the reason says why). A step is
-    ("old", IndexedFile) for a post to post again or ("new", Candidate).
-    Posts keep the order they have now; only the found files are slotted in.
-    """
-    if not found or not show.channel:
-        return None, ""
-    first = min(found)
-    posts: Dict[int, IndexedFile] = {}
-    for item in sorted(show.files, key=lambda f: f.msg_id):
-        if item.chat_id == show.channel:
-            posts.setdefault(item.msg_id, item)
-    later = [f for f in posts.values() if f.season >= 1 and (f.season, f.episode) > first]
-    if not later:
-        return None, ""
-    if any(not f.single_post for f in show.files if f.chat_id == show.channel):
-        return None, "the show has split files"
-    start = min(f.msg_id for f in later)
-    tail = [f for f in posts.values() if f.msg_id >= start]
-    if len(tail) > MAX_REPOSTS_PER_SHOW:
-        return None, f"{len(tail)} posts would have to be posted again"
-
-    steps: list = [("old", f) for f in tail]
-
-    def slot_of(step):
-        kind, item = step
-        if kind == "old" and item.season < 1:
-            return None
-        return (item.season, item.episode)
-
-    for slot in sorted(found):
-        index = next(
-            (i for i, step in enumerate(steps) if slot_of(step) is not None and slot_of(step) > slot),
-            len(steps),
-        )
-        steps.insert(index, ("new", found[slot][0]))
-    return steps, ""
 
 
 def _chunks(items: list, size: int = 100):
@@ -722,93 +628,6 @@ async def _repoint(database, show: Show, moves: Dict[int, int]) -> Set[int]:
     return done
 
 
-async def _fill_show_sorted(userbot, show: Show, found, database, db_lock, settle=None) -> Tuple[int, List[str], str]:
-    """Fill one show and keep its channel posts in order. Returns (copied, errors, note).
-
-    settle, when given, is awaited after the copies were posted and before
-    they are checked, so the receiver has finished with the new posts.
-    """
-    steps, reason = repost_plan(show, found)
-    if steps is None:
-        copied, errors = await _fill_show(userbot, show, found)
-        return copied, errors, (f"channel order not changed: {reason}" if reason else "")
-
-    channel = show.channel
-    old_ids = [item.msg_id for kind, item in steps if kind == "old"]
-    originals = await _get_posts(userbot, channel, old_ids)
-    if len(originals) != len(old_ids):
-        copied, errors = await _fill_show(userbot, show, found)
-        return copied, errors, "channel order not changed: some indexed posts no longer exist"
-
-    until = time.time() + REPOST_IGNORE_SECONDS
-    for message in originals.values():
-        for key in _repost_keys(message):
-            _reposting[key] = until
-
-    copied, errors = 0, []
-    moves: Dict[int, int] = {}
-    failure = None
-    waiting = dict(found)
-    for kind, item in steps:
-        try:
-            if kind == "old":
-                moves[item.msg_id] = int((await _copy(userbot, channel, channel, item.msg_id)).id)
-            else:
-                await _copy(userbot, channel, item.chat_id, item.msg_id)
-                copied += 1
-                waiting.pop((item.season, item.episode), None)
-        except Exception as e:
-            where = f"S{item.season:02d}E{item.episode:02d}"
-            failure = f"{show.title} {where}: {e}"
-            break
-        await asyncio.sleep(COPY_PAUSE)
-
-    if failure is None:
-        if settle is not None:
-            await settle()
-        copies = await _get_posts(userbot, channel, list(moves.values()))
-        for old_id, new_id in moves.items():
-            if new_id not in copies or _media_size(copies[new_id]) != _media_size(originals[old_id]):
-                failure = f"{show.title}: the copy of post {old_id} could not be confirmed"
-                break
-
-    if failure is not None:
-        # Take the copies of the old posts away again; the old posts were not touched
-        problem = await _delete_posts(userbot, channel, list(moves.values()))
-        errors.append(failure)
-        if problem:
-            errors.append(f"{show.title}: could not remove {len(moves)} duplicate copies: {problem}")
-        # The found files that were not posted yet are still added, at the end
-        done, problems = await _fill_show(userbot, show, waiting)
-        return copied + done, errors + problems, "channel order not changed: a copy failed, the old posts were kept"
-
-    async with db_lock:
-        repointed = await _repoint(database, show, moves)
-    stray = [new_id for old_id, new_id in moves.items() if old_id not in repointed]
-    if stray:
-        await _delete_posts(userbot, channel, stray)
-    problem = await _delete_posts(userbot, channel, sorted(repointed))
-    if problem:
-        errors.append(f"{show.title}: the old posts could not be removed ({problem}); they are duplicates now")
-    note = f"posted {len(repointed)} later file(s) again after the new one(s) and removed the old posts"
-    return copied, errors, note
-
-
-async def fill_gaps_sorted(userbot, results, database, db_lock, settle=None) -> Tuple[int, List[str], Dict[str, str]]:
-    """fill_gaps that also keeps each show's posts in episode order. Returns (copied, errors, notes by title)."""
-    copied, errors, notes = 0, [], {}
-    for show, found in results:
-        if not found:
-            continue
-        try:
-            done, problems, note = await _fill_show_sorted(userbot, show, found, database, db_lock, settle)
-        except Exception as e:
-            done, problems, note = 0, [f"{show.title}: {e}"], "channel order not changed: unexpected error"
-        copied += done
-        errors += problems
-        if note:
-            notes[show.title] = note
-    return copied, errors, notes
 
 
 def _readable_size(size: int) -> str:
@@ -817,46 +636,27 @@ def _readable_size(size: int) -> str:
     return get_readable_file_size(size) if size else "?"
 
 
-def gaps_report(shows: List[Show]) -> str:
-    lines = [f"Shows with missing episodes: {len(shows)}", f"Missing episodes: {sum(s.missing_count for s in shows)}", ""]
-    for show in shows:
-        note = "" if show.complete_list else "  (no public episode list: only holes are shown)"
-        lines.append(f"{show.title}{note}")
-        for season in sorted(show.missing):
-            lines.append(
-                f"  Season {season}: missing {compress_ranges(show.missing[season])}"
-                f"   (have {compress_ranges(show.have.get(season, []))})"
-            )
-    return "\n".join(lines) + "\n"
+def possible_special_number_matches(show: Show) -> List[Tuple[int, int, int, str]]:
+    """Find hints where a missing season-1 number occurs in a special's name.
+
+    Providers and releases disagree about whether some episodes are regular or
+    specials. The text alone cannot prove that they are the same episode, so
+    these are displayed as hints only and never removed from missing lists.
+    """
+    missing = set(show.missing.get(1, []))
+    if not missing:
+        return []
+    matches = []
+    seen = set()
+    for file in show.files:
+        if file.season != 0:
+            continue
+        for match in re.finditer(r"(?i)\bepisode[ ._-]+0*(\d{1,4})\b", file.name or ""):
+            number = int(match.group(1))
+            key = (number, file.episode, file.name)
+            if number in missing and key not in seen:
+                seen.add(key)
+                matches.append((1, number, file.episode, file.name))
+    return sorted(matches, key=lambda item: (item[1], item[2], item[3]))
 
 
-def search_report(
-    results, copied: Optional[int] = None, errors: Optional[List[str]] = None, notes: Optional[Dict[str, str]] = None,
-) -> str:
-    total = sum(s.missing_count for s, _ in results)
-    hit = sum(len(f) for _, f in results)
-    lines = [f"Missing episodes: {total}", f"Found in your Telegram: {hit}", f"Not found: {total - hit}"]
-    if copied is not None:
-        lines.append(f"Copied to the channel: {copied}")
-    lines.append("")
-    for show, found in results:
-        lines.append(show.title)
-        if notes and notes.get(show.title):
-            lines.append(f"  Channel: {notes[show.title]}")
-        for season in sorted(show.missing):
-            for episode in show.missing[season]:
-                candidates = found.get((season, episode)) or []
-                if not candidates:
-                    continue
-                best = candidates[0]
-                more = f"  (+{len(candidates) - 1} more)" if len(candidates) > 1 else ""
-                lines.append(
-                    f"  S{season:02d}E{episode:02d}  FOUND  {best.name}  [{_readable_size(best.size)}]"
-                    f"  in \"{best.chat_title}\" msg {best.msg_id}{more}"
-                )
-            left = [e for e in show.missing[season] if (season, e) not in found]
-            if left:
-                lines.append(f"  Season {season}: not found {compress_ranges(left)}")
-    if errors:
-        lines += ["", "Errors:"] + [f"  {e}" for e in errors]
-    return "\n".join(lines) + "\n"

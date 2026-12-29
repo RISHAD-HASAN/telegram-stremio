@@ -1,26 +1,29 @@
 import secrets
 import time
+from pathlib import Path
 
 from fastapi import Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from Backend import StartTime, __version__, db
+from Backend.config import Telegram
 from Backend.fastapi.security.credentials import get_current_user, is_authenticated, require_auth, revoke_session, verify_credentials
 from Backend.fastapi.themes import get_all_themes, get_theme, theme_key
-from Backend.helper.analytics import client_ip_from, get_activity_overview
+from Backend.helper.analytics import get_activity_overview
 from Backend.helper.personal import addon_token
 from Backend.helper.bounded import BoundedDict
-from Backend.helper.cf_live import is_active_stream
 from Backend.helper.custom_dl import ACTIVE_STREAMS
 from Backend.helper.metadata import resolve_cover_url
 from Backend.helper.pyro import get_readable_time
 from Backend.helper.settings_manager import SettingsManager
+from Backend.logger import LOGGER
 import Backend.pyrofork.bot as botmod
 from Backend.pyrofork.bot import StreamBot, multi_clients
 
-templates = Jinja2Templates(directory="Backend/fastapi/templates")
+templates = Jinja2Templates(directory=Path(__file__).parents[1] / "templates")
 templates.env.globals["cover_url"] = resolve_cover_url
+templates.env.globals["login_mode"] = Telegram.LOGIN_MODE
 
 
 # Shared template context (request, theme metadata) for every page
@@ -35,10 +38,6 @@ def _base_context(request: Request) -> dict:
 
 
 # Admin dashboard shell
-async def admin_dashboard_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="admin_dashboard.html", context=ctx)
 
 
 # Login form (redirects to home when already authenticated)
@@ -55,7 +54,7 @@ _LOGIN_WINDOW = 15 * 60
 
 
 async def login_post(request: Request, username: str = Form(...), password: str = Form(...)):
-    ip = client_ip_from(request)
+    ip = request.client.host if request.client else ""  # not headers: they can be faked
     now = time.time()
     fails = [t for t in _FAILED_LOGINS.get(ip, []) if now - t < _LOGIN_WINDOW]
     if len(fails) >= _LOGIN_MAX_FAILS:
@@ -90,6 +89,8 @@ async def set_theme(request: Request, theme: str = Form(None)):
 
 # Main dashboard: aggregate DB stats and live/recent stream telemetry
 async def dashboard_page(request: Request, _: bool = Depends(require_auth)):
+    if Telegram.LOGIN_MODE and 0 not in multi_clients:
+        return RedirectResponse(url="/admin/settings#telegram-login", status_code=302)
     ctx = _base_context(request)
     ctx["current_user"] = get_current_user(request)
 
@@ -98,7 +99,7 @@ async def dashboard_page(request: Request, _: bool = Depends(require_auth)):
         total_movies, total_tv_shows = db.content_totals(db_stats)
 
         now = time.time()
-        active_count = sum(is_active_stream(info, now) for info in ACTIVE_STREAMS.values())
+        active_count = sum((info.get("status") == "active") for info in ACTIVE_STREAMS.values())
 
         system_stats = {
             "server_status": "running",
@@ -115,7 +116,7 @@ async def dashboard_page(request: Request, _: bool = Depends(require_auth)):
         }
 
     except Exception as e:
-        print(f"Dashboard error: {e}")
+        LOGGER.error(f"Dashboard error: {e}")
         system_stats = {
             "server_status": "error",
             "error": str(e),
@@ -154,6 +155,8 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
         media_details = await db.get_document(media_type, tmdb_id, db_index)
         if not media_details:
             raise HTTPException(status_code=404, detail="Media not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -169,18 +172,8 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
     return templates.TemplateResponse(request=request, name="media_edit.html", context=ctx)
 
 
-# Custom catalogs shell
-async def custom_catalogs_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="custom_catalogs.html", context=ctx)
 
 
-# Anime franchises and their watch orders (part of the Media section)
-async def franchises_page(request: Request, _: bool = Depends(require_auth)):
-    ctx = _base_context(request)
-    ctx["current_user"] = get_current_user(request)
-    return templates.TemplateResponse(request=request, name="franchises.html", context=ctx)
 
 
 # Tools shell (WebUI replacement for scan/rescan/dbcheck commands)

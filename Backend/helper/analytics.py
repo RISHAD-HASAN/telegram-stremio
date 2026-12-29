@@ -5,7 +5,6 @@ import httpx
 
 from Backend import db
 from Backend.helper.bounded import BoundedDict
-from Backend.helper.cf_live import is_active_stream
 from Backend.helper.custom_dl import ACTIVE_STREAMS
 from Backend.logger import LOGGER
 
@@ -21,7 +20,6 @@ _APP_MAP = [
     ("nuvio", "Nuvio"),
     ("stremio", "Stremio"),
     ("vidi", "Vidi"),
-    ("jellyfin", "Jellyfin"),
     ("emby", "Emby"),
     ("plex", "Plex"),
     ("infuse", "Infuse"),
@@ -150,7 +148,7 @@ async def _record(token: str, name: str, ip: str, user_agent: str, is_client: bo
     # after it closed, or without a tracking database at all): presence is
     # telemetry, so a missing collection must not raise in an unsupervised task.
     tracking = db.dbs.get("tracking") if hasattr(db.dbs, "get") else None
-    if not tracking:
+    if tracking is None:
         return
     coll = tracking["user_activity"]
     setf = {"last_active": datetime.utcnow(), "ip": ip or ""}
@@ -208,7 +206,7 @@ async def get_activity_overview(page: int = 1, per_page: int = 5) -> dict:
     for info in ACTIVE_STREAMS.values():
         meta = info.get("meta", {}) or {}
         tok = meta.get("token")
-        if not tok or not info.get("total_bytes") or not is_active_stream(info, now_ts):
+        if not tok or not info.get("total_bytes") or not (info.get("status") == "active"):
             continue
         rank = (info.get("last_ts") or 0, info.get("start_ts") or 0)
         if tok not in playing or rank > playing[tok][0]:

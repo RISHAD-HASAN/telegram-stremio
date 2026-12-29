@@ -128,8 +128,20 @@ def plan_media(
             else:
                 episode = 1
     elif season and not episode:
-        combined = {"season": season, "start": None, "end": None}
-        episode = 1
+        # Ordinal season + bare episode number ("Tonikaku Kawaii 2nd
+        # Season - 06"): the number is this season's episode, not a pack.
+        _ord_ep_m = re.search(
+            r"(?i)\b\d{1,2}(?:st|nd|rd|th)\s+(?:season|series)\s*[-._\s]*0*(\d{1,3})\b",
+            parse_target,
+        )
+        if _ord_ep_m and 0 < int(_ord_ep_m.group(1)) <= 999:
+            episode = int(_ord_ep_m.group(1))
+            parsed["episode"] = episode
+            if title:
+                title = re.sub(rf"(?i)[\s\-_.]*0*{episode}[\s\-_.]*$", "", title).strip()
+        else:
+            combined = {"season": season, "start": None, "end": None}
+            episode = 1
 
     # Absolute / orphan episode (e.g. "One Piece 1223 720.mkv",
     # "Naruto Shippuden - 016 480p ...", "[Judas] One Piece - 1172.mkv")

@@ -1,0 +1,251 @@
+"""Login mode: the user's own account works in place of the bots. Run: python -m pytest tests"""
+
+import asyncio
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from pyrogram import raw
+from pyrogram.errors import AuthKeyDuplicated, AuthKeyUnregistered, PeerIdInvalid
+
+from Backend.config import Telegram, config_problems
+from Backend.fastapi.routes import stream_routes
+from Backend.fastapi.routes.api_routes import update_settings_api
+from Backend.helper import session_auth, task_manager
+from Backend.helper.scan_manager import ScanManager
+from Backend.helper.settings_manager import Settings, SettingsManager
+from Backend.pyrofork import bot, clients
+
+
+class Account:
+    """A Telegram client; everything it would post is a failure when it is a person's account."""
+
+    def __init__(self, is_bot):
+        self.me, self.handlers, self.posted = SimpleNamespace(is_bot=is_bot), [], 0
+
+    async def get_chat_history(self, chat_id, limit):
+        yield SimpleNamespace(id=77)
+
+    async def send_message(self, chat_id, text):
+        self.posted += 1
+        return SimpleNamespace(id=78)
+
+    async def delete_messages(self, *args):
+        pass
+
+    def add_handler(self, handler, group=0):
+        self.handlers.append(handler)
+
+
+def test_a_scan_never_posts_from_the_users_account():
+    person, bot = Account(False), Account(True)
+    assert asyncio.run(ScanManager()._probe_last_message_id(person, -1001)) == 77 and person.posted == 0
+    assert asyncio.run(ScanManager()._probe_last_message_id(bot, -1001)) == 78 and bot.posted == 1
+
+
+def test_the_users_account_does_not_answer_commands():
+    person, bot = Account(False), Account(True)
+    clients._register_plugin_handlers(person)
+    clients._register_plugin_handlers(bot)
+    assert len(person.handlers) == 3 and len(bot.handlers) == 5
+
+
+def test_only_the_api_key_is_required(monkeypatch):
+    for name, value in {"API_ID": 1, "API_HASH": "x", "BOT_TOKEN": ""}.items():
+        monkeypatch.setattr(Telegram, name, value)
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    assert config_problems() == []
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", False)
+    assert any("BOT_TOKEN" in p for p in config_problems())
+
+
+@pytest.fixture
+def stored_login(monkeypatch):
+    removed = []
+
+    async def session():
+        return "session"
+
+    async def remove():
+        removed.append(True)
+
+    monkeypatch.setattr(session_auth, "get_active_session_string", session)
+    monkeypatch.setattr(session_auth, "remove_session", remove)
+
+    def run(error):
+        async def start(_):
+            raise error
+        monkeypatch.setattr(clients, "start_login", start)
+        asyncio.run(session_auth.start_stored_login())
+        return removed
+    return run
+
+
+def test_an_ended_login_asks_to_log_in_again(stored_login):
+    assert stored_login(AuthKeyUnregistered()) == [True]
+    assert stored_login(AuthKeyDuplicated()) == [True, True]
+
+
+def test_no_internet_keeps_the_login(stored_login, monkeypatch):
+    with pytest.raises(ConnectionError):
+        stored_login(ConnectionError("offline"))
+
+
+def test_logging_in_and_out(monkeypatch):
+    """After the login the account is client 0, with its chats known; after the logout it is gone."""
+    steps = []
+
+    async def chats():
+        steps.append("chats")
+        raise AttributeError("a chat that pyrogram cannot read")  # the login works without it
+
+    class User(Account):
+        username = None
+        storage = SimpleNamespace(session_string=None)
+
+        async def start(self):
+            steps.append(self.storage.session_string)
+            self.me.username = "me"
+
+        async def stop(self):
+            steps.append("stopped")
+
+    user = User(False)
+
+    async def initialize():
+        clients.multi_clients[0], clients.work_loads[0] = user, 0
+
+    async def step(name):
+        steps.append(name)
+
+    monkeypatch.setattr(clients, "StreamBot", user)
+    monkeypatch.setattr(clients, "meet_chats", chats)
+    monkeypatch.setattr(clients.scan_manager, "scan_new", lambda: step("scan"))
+    monkeypatch.setattr(clients, "initialize_clients", initialize)
+    monkeypatch.setattr(clients, "warm_streamers", lambda: None)
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+
+    async def run():
+        await session_auth._activate("one")
+        assert clients.multi_clients == {0: user} and user.username == "me"
+        await asyncio.sleep(0)
+        await session_auth._activate("two")  # logging in again replaces the first login
+        await asyncio.sleep(0)
+        await session_auth._deactivate()
+        assert clients.multi_clients == {} and clients.work_loads == {}
+
+    asyncio.run(run())
+    assert steps == ["one", "chats", "scan", "stopped", "two", "chats", "scan", "stopped"]
+
+
+def test_library_changes_leave_the_users_messages_alone(monkeypatch):
+    def pool():
+        raise AssertionError("would delete from the user's own chats")
+
+    monkeypatch.setattr(task_manager, "_bot_pool", pool)
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    asyncio.run(task_manager.delete_message(-1001, 5))
+
+
+def test_a_chat_joined_after_the_start_can_be_added(monkeypatch):
+    seen, joined = set(), {-1001111111}
+
+    class User:
+        async def get_chat(self, chat_id):
+            if chat_id not in seen:
+                raise PeerIdInvalid()
+
+    async def meet():
+        seen.update(joined)
+
+    monkeypatch.setattr(clients, "StreamBot", User())
+    monkeypatch.setattr(clients, "meet_chats", meet)
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    monkeypatch.setattr(SettingsManager, "_current", Settings({}))
+    saved = []
+
+    async def update(db, values):
+        saved.append(values)
+        return {}
+
+    monkeypatch.setattr(SettingsManager, "update", update)
+    asyncio.run(update_settings_api({"auth_channels": ["1111111"], "anime_channels": ["-1001111111"]}))
+    assert saved == [{"auth_channels": ["-1001111111"], "anime_channels": ["-1001111111"]}]
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(update_settings_api({"auth_channels": ["-1002222222"]}))
+    assert "-1002222222" in refused.value.detail and len(saved) == 1
+
+
+def test_the_account_reads_what_a_bot_cannot(monkeypatch):
+    monkeypatch.setattr(stream_routes, "multi_clients", {0: "account", 1: "bot"})
+    monkeypatch.setattr(stream_routes, "_get_streamer", lambda client, index: client)
+    monkeypatch.setattr(stream_routes, "select_best_client", lambda dc: 1)
+    monkeypatch.setattr(stream_routes, "client_failures", {})
+
+    async def fetch(streamer):
+        if streamer == "bot":
+            raise ConnectionError("not in the chat")
+        return "file"
+
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    assert asyncio.run(stream_routes._db_client(fetch)) == (0, "account", "file")
+    assert stream_routes.client_failures == {1: 1}
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", False)
+    with pytest.raises(ConnectionError):
+        asyncio.run(stream_routes._db_client(fetch))
+
+
+def test_bots_never_scan_in_login_mode(monkeypatch):
+    person, helper = Account(False), Account(True)
+    monkeypatch.setattr(bot, "multi_clients", {0: person, 1: helper})
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    assert ScanManager()._client_pool(person) == [person]
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", False)
+    assert ScanManager()._client_pool(person)[:2] == [person, helper]
+
+
+def test_bot_tokens_can_be_added_and_removed(monkeypatch):
+    running = {}
+
+    async def start(client_id, token):
+        return None if "bad" in token else (client_id, token)
+
+    async def stop(client_id):
+        running.pop(client_id), clients.client_tokens.pop(client_id)
+
+    monkeypatch.setattr(clients, "multi_clients", running)
+    monkeypatch.setattr(clients, "client_tokens", {})
+    monkeypatch.setattr(clients, "start_client", start)
+    monkeypatch.setattr(clients, "stop_client", stop)
+
+    def use(*tokens):
+        monkeypatch.setattr(SettingsManager, "_current", Settings({"multi_tokens": list(tokens)}))
+        return asyncio.run(clients.reload_multi_token_clients())
+
+    assert use("one", "bad") == {"stopped": 0, "started": 1, "total_clients": 1}
+    assert use() == {"stopped": 1, "started": 0, "total_clients": 0}
+
+
+def test_the_app_has_no_web_pages():
+    code = ("from Backend.fastapi.main import app; "
+            "print(sorted(r.path for r in app.routes if r.path in ('/', '/login', '/admin/settings', '/api/admin/settings', '/dl/{token}/{id}/{name}')))")
+    answer = subprocess.run([sys.executable, "-c", code], env={**os.environ, "LOGIN_MODE": "true", "APP_KEY": "k"},
+                            capture_output=True, text=True)
+    assert "['/api/admin/settings', '/api/admin/settings', '/dl/{token}/{id}/{name}', '/dl/{token}/{id}/{name}']" in answer.stdout, answer.stderr
+
+
+def test_only_files_in_ticked_chats_are_read(monkeypatch):
+    monkeypatch.setattr(SettingsManager, "_current", Settings({"auth_channels": ["-1001234567890"]}))
+    file, text = raw.types.MessageMediaDocument(), None
+
+    def posted(channel, media):
+        return SimpleNamespace(message=SimpleNamespace(peer_id=raw.types.PeerChannel(channel_id=channel), media=media))
+
+    assert clients._is_wanted(posted(1234567890, file))
+    assert not clients._is_wanted(posted(1234567890, text))
+    assert not clients._is_wanted(posted(2234567890, file))
+    assert clients._is_wanted(raw.types.UpdateDeleteChannelMessages(channel_id=1234567890, messages=[1], pts=1, pts_count=1))
+    assert not clients._is_wanted(raw.types.UpdateUserTyping(user_id=1, action=raw.types.SendMessageTypingAction()))

@@ -273,15 +273,7 @@ async def episode_by_number(tvdb_id: int, season: int, episode: int) -> Optional
     cache_key = f"tvdb_ep::{tvdb_id}::{season}::{episode}"
 
     async def _produce():
-        # Prefer seasons endpoint then filter
-        data = await _get(
-            f"/series/{tvdb_id}/episodes/default",
-            {"page": 0},
-        )
-        episodes = (data or {}).get("data") or {}
-        if isinstance(episodes, dict):
-            episodes = episodes.get("episodes") or []
-        for ep in episodes or []:
+        for ep in await _iter_series_episodes(tvdb_id):
             try:
                 s_val = ep.get("seasonNumber")
                 e_val = ep.get("number")
@@ -290,8 +282,6 @@ async def episode_by_number(tvdb_id: int, season: int, episode: int) -> Optional
                         return ep
             except (TypeError, ValueError):
                 continue
-        # Fallback: search endpoint
-        data = await _get(f"/series/{tvdb_id}/episodes/default", {"page": 0})
         return None
 
     return await cached_call(TVDB_CACHE, cache_key, "tvdb_ep", _produce)

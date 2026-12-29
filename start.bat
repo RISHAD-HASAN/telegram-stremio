@@ -2,10 +2,9 @@
 setlocal enabledelayedexpansion
 title Telegram Stremio Server
 cd /d "%~dp0"
+set PYTHONUNBUFFERED=1
 
-echo ========================================================
-echo  Starting Telegram Stremio server
-echo ========================================================
+echo === Telegram Stremio Server ===
 echo.
 
 if not exist "%~dp0config.env" (
@@ -23,6 +22,7 @@ if not exist "%~dp0config.env" (
     exit /b 1
 )
 
+:StartServer
 REM 1. Check if virtual environment python exists
 if exist "%~dp0.venv\Scripts\python.exe" (
     echo [INFO] Using virtual environment Python...
@@ -89,9 +89,25 @@ echo Make sure to check "Add Python to PATH" during installation.
 echo.
 
 :ServerEnd
+set "code=!errorlevel!"
+REM 42 = Restart was pressed in the web page (see Backend\__main__.py)
+if !code! equ 42 (
+    echo.
+    echo === Restarting ===
+    echo.
+    goto :StartServer
+)
+REM "start.bat hidden" runs at Windows sign-in, without a window: the internet or
+REM MongoDB may not be ready yet, so a failed start is tried again for a while
+if "%~1"=="hidden" (
+    set /a tries+=1
+    if !code! neq 0 if !tries! lss 20 (
+        ping -n 16 127.0.0.1 >nul
+        goto :StartServer
+    )
+    exit /b !code!
+)
 echo.
-echo ========================================================
-echo Server process has stopped.
-echo ========================================================
+echo === Server stopped ===
 echo.
 pause

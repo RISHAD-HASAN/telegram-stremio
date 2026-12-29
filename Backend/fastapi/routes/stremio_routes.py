@@ -7,21 +7,18 @@ from urllib.parse import quote, unquote
 
 import PTN
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.templating import Jinja2Templates
 
 from Backend import __version__, db
+from Backend.config import Telegram
 from Backend.helper.database import META_PROJECTION
 from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.analytics import client_ip_from, record_client
-from Backend.helper import franchise as fr
-from Backend.helper.personal import addon_url, resolve_token
-from Backend.helper.cf_stream import cf_enabled, cf_stream_url
+from Backend.helper.personal import addon_token, addon_url, resolve_token
 from Backend.helper.encrypt import encode_string
-from Backend.fastapi.themes import get_theme, theme_key
 from Backend.helper.fanart import fanart_artwork
-from Backend.helper.global_search import global_search, is_global_search_enabled
 from Backend.helper.metadata.providers.cinemeta import get_detail, get_season
+from Backend.helper.metadata.page_numbers import library_number, not_on_page
 from Backend.helper.metadata import resolve_cover_url, COMBINED_SEASON, COMBINED_EPISODE_BASE, tmdb_api_key, get_tmdb_client, format_tmdb_image
 from Backend.helper.split_files import parse_combined_episodes, combined_name_key
 from Backend.helper.settings_manager import SettingsManager
@@ -30,7 +27,6 @@ from Backend.helper.subtitles import get_subtitles_for, stremio_subtitle_entries
 from Backend.logger import LOGGER
 
 router = APIRouter(prefix="/stremio", tags=["Stremio Addon"])
-templates = Jinja2Templates(directory="Backend/fastapi/templates")
 
 # Addon configuration
 ADDON_NAME = "Telegram"
@@ -171,18 +167,6 @@ async def _cached_external_meta(id: str, parsed: dict, media_type: str) -> Optio
     return meta
 
 
-def build_proxy_url(original_url: str) -> str | None:
-    settings = SettingsManager.current()
-    base = settings.http_proxy_url
-    if not base:
-        return None
-    if settings.mediaflow_proxy:
-        url = f"{base.rstrip('/')}/proxy/stream?d={quote(original_url, safe='')}"
-        if settings.mediaflow_password:
-            url += f"&api_password={quote(settings.mediaflow_password, safe='')}"
-        return url
-    return f"{base}{original_url}"
-
 # The owner is the only viewer: every title in the library is theirs to watch,
 # whatever visibility it was given when shared installs existed. "Owner only"
 # is still honoured, because a title hidden from the add-on is hidden from the
@@ -319,7 +303,7 @@ GENRES = [
 def _abs_media_url(value: str) -> str:
     value = resolve_cover_url(value)
     idx = value.find("/thumb/")
-    return f"{SettingsManager.current().base_url}{value[idx:]}" if idx != -1 else value
+    return f"{SettingsManager.current().base_url}{value[idx:]}?k={addon_token()}" if idx != -1 else value
 
 
 BETTERPOSTER_DEFAULT = "https://btttr.cc/poster/imdb/poster-default/{imdb_id}.jpg"
@@ -551,223 +535,6 @@ def library_catalog_names() -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Anime franchises in the add-on
-# ---------------------------------------------------------------------------
-#
-# A franchise the admin switched on ("Show in the add-on") appears in two ways:
-#   - as one series (id "tgfr:<franchise id>") whose episodes are the whole franchise
-#     in its default order, so the player's "next episode" runs from title to title;
-#   - as a genre of the "Franchises" catalog, listing its titles in that order.
-
-FRANCHISE_CATALOG_ID = "franchise"
-
-
-def _may_view(doc: dict) -> bool:
-    return _visible(doc)
-
-
-def _doc_ref(doc: dict) -> tuple:
-    return ("movie" if doc.get("media_type") == "movie" else "tv", int(doc.get("tmdb_id")))
-
-
-# Franchises shown in the add-on, each with the titles this token may see (in watch order)
-async def _addon_franchises(token_data: Optional[dict]) -> list:
-    try:
-        # A stored member list can hold a null or a non-object; the refs are read
-        # through the same safe reader as everywhere else
-        stored = [f for f in await db.list_franchises() if f.get("addon_visible") and fr.stored_members(f)]
-        if not stored:
-            return []
-        refs = [m for f in stored for m in fr.stored_members(f)]
-        docs = await db.get_documents(refs, projection=META_PROJECTION)
-    except Exception as e:
-        LOGGER.warning(f"[FRANCHISE] could not list franchises for the add-on: {e}")
-        return []
-
-    visible = {}
-    for doc in docs:
-        try:
-            if _may_view(doc):
-                visible[_doc_ref(doc)] = doc
-        except (TypeError, ValueError):
-            continue
-
-    found, names = [], set()
-    for franchise in stored:
-        titles = [visible[ref] for ref in fr.title_order(franchise) if ref in visible]
-        if not titles:
-            continue
-        name = franchise.get("name") or "Franchise"
-        if name in names:
-            name = f"{name} ({franchise['_id']})"
-        names.add(name)
-        found.append({"franchise": franchise, "name": name, "docs": titles})
-    return found
-
-
-def _franchise_preview(entry: dict) -> dict:
-    cover = entry["docs"][0]
-    titles = len(entry["docs"])
-    return {
-        "id": fr.addon_meta_id(entry["franchise"]["_id"]),
-        "type": "series",
-        "name": entry["name"],
-        "poster": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
-        "background": _abs_media_url(cover.get("backdrop")),
-        "logo": "",
-        "genres": cover.get("genres") or [],
-        "description": f"The whole {entry['name']} franchise in watch order ({titles} title{'' if titles == 1 else 's'}).",
-    }
-
-
-def _franchise_catalogs(franchises: list) -> list:
-    if not franchises:
-        return []
-    catalogs = [{
-        "type": "series",
-        "id": FRANCHISE_CATALOG_ID,
-        "name": "Franchises",
-        "extra": [
-            {"name": "genre", "isRequired": False, "options": [x["name"] for x in franchises]},
-            {"name": "skip"},
-        ],
-        "extraSupported": ["genre", "skip"],
-    }]
-    with_movies = [x["name"] for x in franchises if any(d.get("media_type") == "movie" for d in x["docs"])]
-    if with_movies:
-        # A required genre keeps this one off the home screen: movies are reached
-        # through the franchise, not as a row of their own
-        catalogs.append({
-            "type": "movie",
-            "id": FRANCHISE_CATALOG_ID,
-            "name": "Franchises",
-            "extra": [
-                {"name": "genre", "isRequired": True, "options": with_movies},
-                {"name": "skip"},
-            ],
-            "extraSupported": ["genre", "skip"],
-        })
-    return catalogs
-
-
-# One page of the "Franchises" catalog: every franchise, or the titles of the one named by genre
-async def _franchise_catalog_page(media_type: str, genre: Optional[str], skip: int, token_data: Optional[dict]) -> list:
-    franchises = await _addon_franchises(token_data)
-    start = (max(0, skip) // PAGE_SIZE) * PAGE_SIZE
-    if not genre:
-        if media_type != "series":
-            return []
-        return [_franchise_preview(x) for x in franchises[start:start + PAGE_SIZE]]
-
-    chosen = next((x for x in franchises if x["name"] == genre), None)
-    if chosen is None:
-        return []
-    wanted = "movie" if media_type == "movie" else "tv"
-    rows = [d for d in chosen["docs"] if ("movie" if d.get("media_type") == "movie" else "tv") == wanted]
-    if media_type == "series":
-        rows = [None] + rows
-    metas = []
-    for doc in rows[start:start + PAGE_SIZE]:
-        if doc is None:
-            metas.append(_franchise_preview(chosen))
-            continue
-        meta = convert_to_stremio_meta(doc)
-        if not meta.get("id"):
-            # No IMDb id: a tile needs an id to be listed and opened
-            meta["id"] = f"tmdb:{wanted}:{doc.get('tmdb_id')}"
-        if SettingsManager.current().fanart_enabled:
-            await _apply_fanart(meta, doc)
-        metas.append(meta)
-    return metas
-
-
-# The playable items of a franchise for this token, numbered as the franchise series
-async def _franchise_items(franchise_id: str, token_data: Optional[dict]) -> tuple:
-    franchise = await db.get_franchise(franchise_id)
-    if not franchise or not franchise.get("addon_visible"):
-        return None, []
-    docs = await fr.load_docs(db, fr.franchise_refs(franchise))
-    resolved = fr.resolve_order(franchise, None, docs)
-    items = [item for item in resolved["items"] if _may_view(item["doc"])]
-    return franchise, fr.number_items(items)
-
-
-async def _franchise_meta(franchise_id: str, token_data: Optional[dict]) -> dict:
-    franchise, numbered = await _franchise_items(franchise_id, token_data)
-    if not numbered:
-        return {}
-    meta_id = fr.addon_meta_id(franchise["_id"])
-    name = franchise.get("name") or "Franchise"
-    cover = numbered[0][2]["doc"]
-    titles = len(fr.title_sequence(item for _, _, item in numbered))
-    order_label = fr.ORDER_LABELS.get(franchise.get("default_order") or "recommended", "Recommended").lower()
-    meta = {
-        "id": meta_id,
-        "type": "series",
-        "name": name,
-        "description": (
-            f"The whole {name} franchise in {order_label} order: {len(numbered)} episodes and movies "
-            f"from {titles} title{'' if titles == 1 else 's'}. Each season here is one stretch of the order."
-        ),
-        "poster": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
-        "background": _abs_media_url(cover.get("backdrop")),
-        "logo": "",
-        "genres": cover.get("genres") or [],
-        "releaseInfo": _year_label(cover) or "",
-    }
-    videos = []
-    for season, episode, item in numbered:
-        doc, record = item["doc"], item["record"]
-        show = _display_title(doc)
-        if item["media_type"] == "tv":
-            episode_title = record.get("title") or record.get("episode_title") or f"Episode {item['episode']}"
-            title = f"{show} S{int(item['season']):02d}E{int(item['episode']):02d} · {episode_title}"
-            released = episode_air_date(record)
-            overview = record.get("overview") or record.get("episode_overview") or ""
-            thumbnail = _abs_media_url(record.get("episode_backdrop") or record.get("thumbnail"))
-        else:
-            title = show
-            released = None
-            overview = doc.get("description") or ""
-            thumbnail = ""
-        video = {
-            "id": f"{meta_id}:{season}:{episode}",
-            "title": title,
-            "season": season,
-            "episode": episode,
-            "overview": overview,
-            "thumbnail": thumbnail or _abs_media_url(doc.get("backdrop")) or NO_EPISODE_IMAGE,
-        }
-        if released:
-            video["released"] = released
-        videos.append(video)
-    meta["videos"] = videos
-    return meta
-
-
-# The library id behind an episode of a franchise series: (id, media type) as the
-# stream and subtitle routes understand them, or None when there is no such episode
-async def _franchise_target(id: str, token_data: Optional[dict], for_subtitles: bool = False) -> Optional[tuple]:
-    parsed = fr.parse_addon_id(id)
-    if not parsed or parsed[1] is None:
-        return None
-    try:
-        _, numbered = await _franchise_items(parsed[0], token_data)
-    except Exception as e:
-        LOGGER.warning(f"[FRANCHISE] could not resolve {id}: {e}")
-        return None
-    item = next((item for season, episode, item in numbered if (season, episode) == (parsed[1], parsed[2])), None)
-    if item is None:
-        return None
-    is_tv = item["media_type"] == "tv"
-    tail = f":{item['season']}:{item['episode']}" if is_tv else ""
-    if for_subtitles:
-        imdb_id = item["doc"].get("imdb_id")
-        return (f"{imdb_id}{tail}", "series" if is_tv else "movie") if imdb_id else None
-    return f"tmdb:{'tv' if is_tv else 'movie'}:{item['tmdb_id']}{tail}", "series" if is_tv else "movie"
-
-
-# Manifest describing the addon's catalogs/resources for this token
 @router.get("/{token}/manifest.json")
 async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
     if SettingsManager.current().hide_catalog:
@@ -821,55 +588,6 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
             }
         ]
 
-        try:
-            custom_catalogs = await db.get_custom_catalogs(slim=True)
-            for catalog in custom_catalogs:
-                visible_items = [i for i in (catalog.get("items") or []) if _visible(i)]
-                has_movie = any(i.get("media_type") == "movie" for i in visible_items)
-                has_series = any(i.get("media_type") == "tv" for i in visible_items)
-                if not has_movie and not has_series:
-                    continue
-                catalog_id = str(catalog.get("_id"))
-                catalog_name = catalog.get("name") or "Custom Catalog"
-                if has_movie:
-                    catalogs.append({
-                        "type": "movie",
-                        "id": f"custom_{catalog_id}",
-                        "name": catalog_name,
-                        "extra": [{"name": "skip"}],
-                        "extraSupported": ["skip"],
-                    })
-                if has_series:
-                    catalogs.append({
-                        "type": "series",
-                        "id": f"custom_{catalog_id}",
-                        "name": catalog_name,
-                        "extra": [{"name": "skip"}],
-                        "extraSupported": ["skip"],
-                    })
-        except Exception:
-            pass
-
-        catalogs.extend(_franchise_catalogs(await _addon_franchises(token_data)))
-
-        try:
-            effective = await db.get_catalog_order()
-            if effective:
-                rank = {k: i for i, k in enumerate(effective)}
-
-                def _crank(c):
-                    key = f"{c.get('id')}::{c.get('type')}"
-                    return rank.get(key, rank.get(c.get("id"), len(effective) + 1))
-
-                catalogs.sort(key=_crank)
-            hidden = set(await db.get_hidden_catalogs())
-            if hidden:
-                catalogs = [
-                    c for c in catalogs
-                    if c.get("id") not in hidden and f"{c.get('id')}::{c.get('type')}" not in hidden
-                ]
-        except Exception:
-            pass
 
 
     addon_name = ADDON_NAME
@@ -910,28 +628,6 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     auto_key_movies_map = {}
     auto_key_series_map = {}
 
-    try:
-        custom_catalogs = await db.get_custom_catalogs(slim=True)
-        for catalog in custom_catalogs:
-            # Every item is the owner's, so the catalog itself decides its type
-            raw_items = catalog.get("items") or []
-            has_movie = any(i.get("media_type") == "movie" for i in raw_items)
-            has_series = any(i.get("media_type") == "tv" for i in raw_items)
-
-            cid = f"custom_{catalog.get('_id')}"
-            name = (catalog.get("name") or "").lower().strip()
-            auto_key = (catalog.get("auto_key") or "").lower().strip()
-
-            if has_movie:
-                catalog_movies_map[name] = cid
-                if auto_key:
-                    auto_key_movies_map[auto_key] = cid
-            if has_series:
-                catalog_series_map[name] = cid
-                if auto_key:
-                    auto_key_series_map[auto_key] = cid
-    except Exception:
-        pass
 
     # Helper to get catalog ID for movies and series only if they actually have content
     def get_cat_id(name_query: str, auto_key: str = "", media_type: str = "movie", fallback: Optional[str] = None, strict: bool = True):
@@ -1294,164 +990,7 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     # =========================================================================
     # 03 ✦ FRANCHISES & UNIVERSES (Curated Sagas - Kaoxt The-Kollection)
     # =========================================================================
-    # One folder per anime franchise shown in the add-on; its tabs are the
-    # "Franchises" catalog filtered to that franchise
     franchise_folders = []
-    for entry in await _addon_franchises(token_data):
-        cover = entry["docs"][0]
-        folder_sources = [{"type": "series", "addonId": addon_id, "provider": "addon", "catalogId": FRANCHISE_CATALOG_ID, "genre": entry["name"]}]
-        if any(d.get("media_type") == "movie" for d in entry["docs"]):
-            folder_sources.append({"type": "movie", "addonId": addon_id, "provider": "addon", "catalogId": FRANCHISE_CATALOG_ID, "genre": entry["name"]})
-        franchise_folders.append({
-            "id": f"folder-franchise-{entry['franchise']['_id']}",
-            "title": entry["name"],
-            "sources": folder_sources,
-            "hideTitle": False,
-            "tileShape": "poster",
-            "focusGifUrl": "",
-            "titleLogoUrl": "",
-            "coverImageUrl": _poster_url(cover.get("imdb_id") or "", cover.get("poster"), "series"),
-            "heroBackdropUrl": _abs_media_url(cover.get("backdrop")),
-            "catalogSources": [{k: v for k, v in source.items() if k != "provider"} for source in folder_sources],
-            "focusGifEnabled": False,
-        })
-
-    franchises_collection = {
-        "id": "collection-franchises-main",
-        "title": "Franchises & Universes",
-        "folders": franchise_folders + [
-            {
-                "id": "folder-mcu-universe",
-                "title": "Marvel Cinematic Universe",
-                "sources": [
-                    {"title": "Marvel Studios Movies", "sortBy": "primary_release_date.desc", "tmdbId": 420, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COMPANY"},
-                    {"title": "Marvel Studios Series", "sortBy": "primary_release_date.desc", "tmdbId": 420, "provider": "tmdb", "mediaType": "TV", "tmdbSourceType": "COMPANY"},
-                    {"title": "Spider-Man Films", "sortBy": "rank", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 36436842},
-                    {"title": "X-Men Universe", "sortBy": "original", "tmdbId": 27741, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "LIST"}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Studios/Marvel/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Studios/Marvel/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Studios/Marvel/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-dcu-universe",
-                "title": "DC Universe & Batman",
-                "sources": [
-                    {"title": "DC Extended Universe", "sortBy": "original", "tmdbId": 85568, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "LIST"},
-                    {"title": "Batman Collection", "sortBy": "original", "tmdbId": 263, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "DC Animated Originals", "sortBy": "original", "tmdbId": 3255, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "LIST"}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Studios/DC/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Studios/DC/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Studios/DC/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-starwars-universe",
-                "title": "Star Wars Universe",
-                "sources": [
-                    {"title": "Star Wars Movies", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 22202556},
-                    {"title": "Star Wars: Shows & Series", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "TV", "traktListId": 22757470}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Franchises/Star%20Wars/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Franchises/Star%20Wars/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Franchises/Star%20Wars/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-james-bond-007",
-                "title": "James Bond (007)",
-                "sources": [
-                    {"title": "The James Bond (007) Collection", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 1919354}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Franchises/007/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Franchises/007/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Franchises/007/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-lotr-middleearth",
-                "title": "Middle-Earth (LOTR & The Hobbit)",
-                "sources": [
-                    {"title": "The Lord of the Rings Collection", "sortBy": "original", "tmdbId": 119, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "The Hobbit Collection", "sortBy": "original", "tmdbId": 121938, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "Middle-Earth Saga", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 1642688}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Franchises/The%20Lord%20of%20the%20Rings/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Franchises/The%20Lord%20of%20the%20Rings/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Franchises/The%20Lord%20of%20the%20Rings/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-harry-potter",
-                "title": "Harry Potter & Wizarding World",
-                "sources": [
-                    {"title": "Harry Potter Collection", "sortBy": "original", "tmdbId": 1241, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "Fantastic Beasts Collection", "sortBy": "original", "tmdbId": 435259, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "Wizarding World", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 84}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{K_IMG}/Franchises/Harry%20Potter/logo.webp",
-                "coverImageUrl": f"{K_IMG}/Franchises/Harry%20Potter/cover.webp",
-                "heroBackdropUrl": f"{K_IMG}/Franchises/Harry%20Potter/backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            },
-            {
-                "id": "folder-ultimate-sagas",
-                "title": "The Ultimate Sagas & Marathons",
-                "sources": [
-                    {"title": "Dune Collection", "sortBy": "original", "tmdbId": 726871, "provider": "tmdb", "mediaType": "MOVIE", "tmdbSourceType": "COLLECTION"},
-                    {"title": "The Fast and the Furious", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 75},
-                    {"title": "John Wick", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 2435487},
-                    {"title": "The MonsterVerse", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 25439284},
-                    {"title": "Mission: Impossible", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 131},
-                    {"title": "Jurassic Park/World", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 29684902},
-                    {"title": "Transformers", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 176},
-                    {"title": "The Matrix", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 81},
-                    {"title": "Avatar", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 884},
-                    {"title": "Pirates of the Caribbean", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 10},
-                    {"title": "Jason Bourne", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 36572888},
-                    {"title": "Top Gun", "sortBy": "released", "sortHow": "asc", "provider": "trakt", "mediaType": "MOVIE", "traktListId": 5022174}
-                ],
-                "hideTitle": False,
-                "tileShape": "landscape",
-                "focusGifUrl": "",
-                "titleLogoUrl": f"{NUVIO_CDN}/Sagas_logo.webp",
-                "coverImageUrl": f"{NUVIO_CDN}/Sagas_cover.webp",
-                "heroBackdropUrl": f"{NUVIO_CDN}/Sagas_backdrop.webp",
-                "catalogSources": [],
-                "focusGifEnabled": False
-            }
-        ],
-        "pinToTop": True,
-        "viewMode": "TABBED_GRID",
-        "showAllTab": True,
-        "focusGlowEnabled": True
-    }
 
     # =========================================================================
     # 04 ✦ REGIONAL & SPOTLIGHT (Languages + Seasonal)
@@ -1657,10 +1196,10 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
     by_type = {
         "discover": [discover_collection],
         "ott": [ott_collection],
-        "franchises": [franchises_collection],
+        "franchises": [],
         "spotlight": [spotlight_collection],
     }
-    collections = by_type.get(collection_type, [discover_collection, ott_collection, franchises_collection, spotlight_collection])
+    collections = by_type.get(collection_type, [discover_collection, ott_collection, spotlight_collection])
     return [c for c in map(_sanitize_collection, collections) if c["folders"]]
 
 
@@ -1678,12 +1217,6 @@ async def get_nuvio_discover_collection(token: str, token_data: dict = Depends(r
 @router.get("/{token}/nuvio-ott-collection.json")
 async def get_nuvio_ott_collection(token: str, token_data: dict = Depends(resolve_token)):
     return await build_nuvio_collection_data(token, "ott", token_data)
-
-
-@router.get("/{token}/nuvio-explore-collection.json")
-@router.get("/{token}/nuvio-franchises-collection.json")
-async def get_nuvio_franchises_collection(token: str, token_data: dict = Depends(resolve_token)):
-    return await build_nuvio_collection_data(token, "franchises", token_data)
 
 
 @router.get("/{token}/nuvio-spotlight-collection.json")
@@ -1723,30 +1256,8 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 
     page = (stremio_skip // PAGE_SIZE) + 1
 
-    if id == FRANCHISE_CATALOG_ID:
-        try:
-            return {"metas": await _franchise_catalog_page(media_type, genre_filter, stremio_skip, token_data)}
-        except Exception as e:
-            LOGGER.warning(f"[FRANCHISE] catalog failed: {e}")
-            return {"metas": []}
-
     try:
-        if id.startswith("custom_"):
-            catalog_id = id.removeprefix("custom_")
-            catalog = await db.get_custom_catalog(catalog_id)
-            if not catalog:
-                return {"metas": []}
-
-            db_media_type = "tv" if media_type == "series" else "movie"
-            visible_items = [
-                it for it in (catalog.get("items") or [])
-                if it.get("media_type") == db_media_type and _visible(it)
-            ]
-            visible_items.sort(key=catalog_sort_key, reverse=True)
-            start = (page - 1) * PAGE_SIZE
-            items = await db.get_documents(visible_items[start:start + PAGE_SIZE], projection=META_PROJECTION)
-            items = [it for it in items if _visible(it)]
-        elif search_query:
+        if search_query:
             search_results = await db.search_documents(
                 query=search_query, page=page, page_size=PAGE_SIZE,
                 extra_filter=_merge_filters(_visibility_query(), _not_exclusive_clause(allow_searchable=True)),
@@ -1786,14 +1297,6 @@ async def get_catalog(token: str, media_type: str, id: str, extra: Optional[str]
 async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depends(resolve_token)):
     if SettingsManager.current().hide_catalog:
         raise HTTPException(status_code=404, detail="Catalog disabled")
-
-    franchise_id = fr.parse_addon_id(id)
-    if franchise_id:
-        try:
-            return {"meta": await _franchise_meta(franchise_id[0], token_data)}
-        except Exception as e:
-            LOGGER.warning(f"[FRANCHISE] meta failed for {id}: {e}")
-            return {"meta": {}}
 
     parsed = _parse_stremio_id(id)
     imdb_id = parsed["imdb_id"] if not parsed["is_kitsu"] and not parsed["is_tmdb"] else None
@@ -1910,21 +1413,41 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
     return {"meta": meta_obj}
 
 
+# Nuvio Telegram: the episodes that the page in Nuvio does not list (specials, missing seasons), for Nuvio to add
+@router.get("/{token}/unlisted/series/{id}.json")
+async def get_unlisted(token: str, id: str, token_data: dict = Depends(resolve_token)):
+    if not await db.get_media_details(imdb_id=id):  # get_meta answers with an outside page then
+        return {"meta": {}}
+    meta = (await get_meta(token, "series", id, token_data))["meta"]
+    videos = meta.get("videos") or []
+    numbers = await not_on_page(db, id, {(v["season"], v["episode"]) for v in videos})
+    return {"meta": {**meta, "videos": [v for v in videos if (v["season"], v["episode"]) in numbers]}}
+
+
+# Nuvio Telegram: the number a file has in the library, for an episode number of the page in Nuvio.
+# shortcut: Cinemeta before the Nuvio Catalog in Nuvio's add-on list gives the few numbers that both
+# pages use for different episodes ("Bleach" S02E01) the wrong file, ask Nuvio for its order when that happens.
+async def _file_number(imdb_id, season, episode) -> tuple:
+    if not Telegram.LOGIN_MODE or not str(imdb_id).startswith("tt") or not season or not episode or season == COMBINED_SEASON:
+        return imdb_id, season, episode
+    try:
+        # Not in the library: a number that no episode has
+        return await library_number(db, imdb_id, season, episode) or (imdb_id, season, -1)
+    except Exception as e:
+        LOGGER.warning(f"Could not compare {imdb_id} S{season}E{episode} with the Nuvio Catalog: {e}")
+        return imdb_id, season, episode
+
+
 # Subtitles for a title/episode, sourced from subtitle files in the channels
 @router.get("/{token}/subtitles/{media_type}/{id}/{extra:path}.json")
 @router.get("/{token}/subtitles/{media_type}/{id}.json")
 async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[str] = None, token_data: dict = Depends(resolve_token)):
-    if fr.parse_addon_id(id):
-        # An episode of a franchise series: use the subtitles of the title it comes from
-        target = await _franchise_target(id, token_data, for_subtitles=True)
-        if not target:
-            return {"subtitles": []}
-        id, media_type = target
     try:
         parts = id.split(":")
         imdb_id = parts[0]
         season = int(parts[1]) if len(parts) > 1 else None
         episode = int(parts[2]) if len(parts) > 2 else None
+        imdb_id, season, episode = await _file_number(imdb_id, season, episode)
     except (ValueError, IndexError):
         return {"subtitles": []}
 
@@ -1933,38 +1456,6 @@ async def get_subtitles(token: str, media_type: str, id: str, extra: Optional[st
     if not subs:
         return {"subtitles": []}
     return {"subtitles": stremio_subtitle_entries(subs, token, SettingsManager.current().base_url)}
-
-
-async def _kitsu_title_year(kitsu_id: int) -> tuple:
-    try:
-        from Backend.helper.metadata.providers.kitsu import get_anizip_mappings, _get_client, KITSU_URL
-        client = await _get_client()
-        resp = await client.get(f"{KITSU_URL}/anime/{int(kitsu_id)}")
-        resp.raise_for_status()
-        data = (resp.json() or {}).get("data") or {}
-        attrs = data.get("attributes") or {}
-        titles = attrs.get("titles") or {}
-        title = (
-            titles.get("en")
-            or titles.get("en_jp")
-            or attrs.get("canonicalTitle")
-            or titles.get("ja_jp")
-            or ""
-        )
-        year = None
-        start = attrs.get("startDate") or ""
-        if start and len(str(start)) >= 4:
-            try:
-                year = int(str(start)[:4])
-            except (TypeError, ValueError):
-                year = None
-        if not title:
-            doc = await get_anizip_mappings(int(kitsu_id)) or {}
-            title = (doc.get("title") or {}).get("en") or (doc.get("title") or {}).get("x-jat") or ""
-        return title, year
-    except Exception as e:
-        LOGGER.warning(f"[KITSU] title lookup failed for {kitsu_id}: {e}")
-        return "", None
 
 
 # Autoplay of the next episode keeps the same quality and route (Cloudflare/Proxy/Direct)
@@ -1979,154 +1470,6 @@ def _stream_hints(group: str, filename: str = "") -> dict:
     if filename:
         hints["filename"] = filename
     return hints
-
-
-def _streams_from_global_results(token: str, global_results: list) -> list:
-    streams = []
-    for r in global_results:
-        is_split = bool(r.get("is_split"))
-        _, stream_title = format_stream_details(r.get("quality") or "", r["quality"], r["size"], is_split=is_split)
-        stream_name = sort_name = f"🌐 GLOBAL {r['quality']}"
-        stream_title = f"{stream_title}\n📡 {r.get('source_chat', 'Telegram')}"
-        if is_split:
-            kind = "zip parts" if r.get("is_zip") else "parts"
-            stream_title += f" · 📦 {r.get('part_count', 0)} {kind}"
-        size_bytes = parse_size_to_bytes(r.get("size", ""))
-        custom = format_stream(SettingsManager.current(), r.get("title", ""), size_bytes, addon_name="🌐 Global",
-                               is_split=is_split, parts=r.get("part_count", 0), channel=r.get("source_chat"))
-        if custom:
-            stream_name, stream_title = custom
-        url = f"{SettingsManager.current().base_url}/dl/{token}/{r['token']}/{quote(r.get('quality') or 'video')}"
-        if cf_enabled():
-            cf_url = cf_stream_url(token, r['token'], quote(r.get('quality') or 'video'))
-            if SettingsManager.current().cf_stream_mode == "cloudflare":
-                url = cf_url
-            else:
-                streams.append({"name": f"{stream_name} (Cloudflare)", "title": stream_title, "url": cf_url, "size_bytes": size_bytes, "sort_name": sort_name,
-                                "behaviorHints": _stream_hints(_binge_group(f"global-{r['quality']}", "(Cloudflare)"), r.get("title") or "")})
-        streams.append({"name": stream_name, "title": stream_title, "url": url, "size_bytes": size_bytes, "sort_name": sort_name,
-                        "behaviorHints": _stream_hints(_binge_group(f"global-{r['quality']}"), r.get("title") or "")})
-    return streams
-
-
-async def _global_streams_for(
-    token: str,
-    imdb_id: str = None,
-    media_type: str = "series",
-    season_num: Optional[int] = None,
-    episode_num: Optional[int] = None,
-    kitsu_id: Optional[int] = None,
-    absolute_episode: Optional[int] = None,
-    is_anime: bool = False,
-) -> list:
-    expected_title = ""
-    year = None
-    cinemeta_videos = []
-
-    if kitsu_id is not None:
-        expected_title, year = await _kitsu_title_year(int(kitsu_id))
-        is_anime = True
-    elif imdb_id:
-        imdb_media_type = "tvSeries" if media_type == "series" else "movie"
-        detail = await get_detail(imdb_id=imdb_id, media_type=imdb_media_type)
-        if not detail or not detail.get("title"):
-            return []
-        expected_title = detail["title"]
-        year = (detail.get("releaseDetailed") or {}).get("year") or None
-        cinemeta_videos = detail.get("videos") or []
-        if season_num is not None and episode_num is not None and absolute_episode is None:
-            try:
-                await get_season(imdb_id=imdb_id, season_id=season_num, episode_id=episode_num)
-            except Exception:
-                pass
-
-    if not expected_title:
-        return []
-
-    search_season = season_num
-    search_episode = episode_num
-    if is_anime and absolute_episode is not None:
-        search_season = None
-        search_episode = absolute_episode
-    elif is_anime and season_num is None and episode_num is not None:
-        search_season = None
-        search_episode = episode_num
-
-    abs_ep = absolute_episode
-    map_source = None
-    if (
-        abs_ep is None
-        and media_type == "series"
-        and imdb_id
-        and season_num is not None
-        and episode_num is not None
-    ):
-        try:
-            from Backend.helper.metadata.episode_maps import absolute_from_imdb_episode
-
-            mapped = await absolute_from_imdb_episode(
-                imdb_id,
-                int(season_num),
-                int(episode_num),
-                title=expected_title,
-                videos=cinemeta_videos,
-            )
-            if mapped and mapped.get("is_anime"):
-                is_anime = True
-                map_source = mapped.get("source")
-                abs_ep = mapped.get("absolute_episode")
-                if abs_ep is None and int(season_num) == 1:
-                    abs_ep = int(episode_num)
-        except Exception as e:
-            LOGGER.warning(f"[GLOBAL SEARCH] anime map lookup failed for {imdb_id}: {e}")
-
-    mapped_from_sxx = (
-        abs_ep is not None
-        and absolute_episode is None
-        and season_num is not None
-        and episode_num is not None
-    )
-    if mapped_from_sxx:
-        search_season = None
-        search_episode = int(abs_ep)
-        LOGGER.info(
-            f"[GLOBAL SEARCH] Anime mapped S{int(season_num):02d}E{int(episode_num):02d} "
-            f"-> absolute {int(abs_ep)} for '{expected_title}'"
-            + (f" (via {map_source})" if map_source else "")
-            + "; trying absolute first"
-        )
-
-    auth_channels = SettingsManager.current().auth_channels
-    try:
-        global_results = await global_search(
-            expected_title,
-            auth_channels,
-            year=year,
-            season=search_season,
-            episode=search_episode,
-        )
-    except Exception as e:
-        LOGGER.error(f"[GLOBAL SEARCH] search failed for '{expected_title}': {e}")
-        global_results = []
-
-    if not global_results and mapped_from_sxx:
-        LOGGER.info(
-            f"[GLOBAL SEARCH] Absolute {int(abs_ep)} empty for '{expected_title}'; "
-            f"falling back to S{int(season_num):02d}E{int(episode_num):02d}"
-        )
-        try:
-            global_results = await global_search(
-                expected_title,
-                auth_channels,
-                year=year,
-                season=season_num,
-                episode=episode_num,
-            )
-        except Exception as e:
-            LOGGER.error(f"[GLOBAL SEARCH] SxxExx fallback failed for '{expected_title}': {e}")
-            global_results = []
-
-    return _streams_from_global_results(token, global_results)
 
 
 # Resolve playable streams for a title (Telegram library or Global Search)
@@ -2145,13 +1488,6 @@ async def get_streams(
         client_ip_from(request),
         request.headers.get("user-agent", ""),
     ))
-
-    if fr.parse_addon_id(id):
-        # An episode of a franchise series: answer with the files of the title it comes from
-        target = await _franchise_target(id, token_data)
-        if not target:
-            return {"streams": []}
-        id, media_type = target
 
     try:
         parsed = _parse_stremio_id(id)
@@ -2176,10 +1512,11 @@ async def get_streams(
     ):
         return {"streams": []}
 
+    file_imdb_id, file_season, file_episode = await _file_number(imdb_id, season_num, episode_num)
     media_details = await db.get_media_details(
-        imdb_id=imdb_id,
-        season_number=season_num,
-        episode_number=episode_num,
+        imdb_id=file_imdb_id,
+        season_number=file_season,
+        episode_number=file_episode,
         kitsu_id=kitsu_id,
         tmdb_id=tmdb_id,
         media_type=media_type,
@@ -2199,7 +1536,7 @@ async def get_streams(
         # Own-bot streaming was a per-user feature; this server uses its own bots
         via = None
         for quality in media_details.get("telegram", []):
-            if quality.get("id"):
+            if quality.get("id") and not quality.get("is_dead"):
                 filename = quality.get("name", "")
                 quality_str = quality.get("quality", "HD")
                 size = quality.get("size", "")
@@ -2215,13 +1552,6 @@ async def get_streams(
 
                 sort_name = stream_name
                 original_url = f"{SettingsManager.current().base_url}/dl/{token}/{quality.get('id')}/video.mkv"
-                proxy_url = build_proxy_url(original_url)
-                if via:
-                    cf_url = f"{original_url}?via=cf" if via != "bots" else None
-                    cf_only = via == "cloudflare"
-                else:
-                    cf_url = cf_stream_url(token, quality.get('id'), "video.mkv") if cf_enabled() else None
-                    cf_only = cf_url and SettingsManager.current().cf_stream_mode == "cloudflare"
 
                 # The loop variables are bound explicitly: without it every
                 # closure would read the last file of the loop (ruff B023).
@@ -2232,7 +1562,7 @@ async def get_streams(
                     name, title = stream_name, stream_title
                     custom = format_stream(
                         SettingsManager.current(), filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,
-                        is_split=bool(quality.get("group_key")), meta=fmt_meta,
+                        is_split=bool(quality.get("group_key")), meta=fmt_meta, resolution=quality_str,
                     )
                     if custom:
                         name, title = custom
@@ -2244,52 +1574,13 @@ async def get_streams(
                                     "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name,
                                     "behaviorHints": _stream_hints(_binge_group(quality_str, suffix), filename)})
 
-                if cf_url:
-                    add("" if cf_only else "(Cloudflare)", cf_url)
-                if not cf_only:
-                    if SettingsManager.current().show_proxy_and_non_proxy_both and proxy_url:
-                        add("(Proxy)", proxy_url, True)
-                        add("(Direct)", original_url)
-                    else:
-                        add("", proxy_url or original_url, bool(proxy_url))
+                add("", original_url)
 
                 parts_list = quality.get("parts") or []
                 if len(parts_list) > 1:
-                    for p_idx, p in enumerate(sorted(parts_list, key=lambda x: x.get("part_number", 0))):
-                        part_num = p.get("part_number") or (p_idx + 1)
-                        part_id = await encode_string({"chat_id": p["chat_id"], "msg_id": p["msg_id"]})
-                        part_orig_url = f"{SettingsManager.current().base_url}/dl/{token}/{part_id}/video.mkv"
-                        part_proxy_url = build_proxy_url(part_orig_url)
-                        part_size = p.get("size_bytes", 0)
-                        part_name = f"{stream_name} (Part {part_num}/{len(parts_list)})"
-                        part_title = f"{stream_title} · Part {part_num}/{len(parts_list)}"
-                        if SettingsManager.current().show_proxy_and_non_proxy_both and part_proxy_url:
-                            streams.append({"name": f"{part_name} (Proxy)", "title": part_title, "url": part_proxy_url, "size_bytes": part_size, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name})
-                            streams.append({"name": f"{part_name} (Direct)", "title": part_title, "url": part_orig_url, "size_bytes": part_size, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name})
-                        elif part_proxy_url:
-                            streams.append({"name": part_name, "title": part_title, "url": part_proxy_url, "size_bytes": part_size, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name})
-                        else:
-                            streams.append({"name": part_name, "title": part_title, "url": part_orig_url, "size_bytes": part_size, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name})
-    elif is_global_search_enabled():
-        try:
-            is_anime = bool(is_kitsu or (media_details and media_details.get("is_anime")))
-            log_id = f"kitsu:{kitsu_id}" if is_kitsu else imdb_id
-            LOGGER.info(f"{log_id}:{season_num}:{episode_num}:abs={absolute_episode}|{media_type}")
-            streams.extend(
-                await _global_streams_for(
-                    token,
-                    imdb_id=imdb_id,
-                    media_type=media_type,
-                    season_num=season_num,
-                    episode_num=episode_num,
-                    kitsu_id=kitsu_id,
-                    absolute_episode=absolute_episode,
-                    is_anime=is_anime,
-                )
-            )
-        except Exception as e:
-            LOGGER.error(f"[GLOBAL SEARCH] stream search failed for {id}: {e}")
-
+                    # one seamless timeline over the parts (libmpv players); +1 sorts it first
+                    if not str(quality.get("group_key", "")).endswith(".zip"):
+                        streams.append({"name": f"{stream_name} (Continuous)", "title": stream_title, "url": f"{SettingsManager.current().base_url}/edl/{token}/{quality.get('id')}/video.mkv", "size_bytes": size_bytes + 1, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name, "behaviorHints": _stream_hints(_binge_group(quality_str, "continuous"), filename)})
     if not streams:
         return {"streams": []}
 
@@ -2314,15 +1605,3 @@ async def get_streams(
             s["name"] = f"{s['name']} ({seen[s['name']]})"
     return {"streams": streams}
 
-# Configure/install landing page rendered as HTML for a token
-# The install page: the one link this server hands out, and where to paste it.
-@router.get("/{token}/configure")
-async def configure_addon(token: str, request: Request):
-    manifest_url = addon_url(SettingsManager.current().base_url)
-    web_install_url = f"https://web.stremio.com/#/?addon_manifest={quote(manifest_url, safe='')}"
-    return templates.TemplateResponse(request=request, name="stremio_configure.html", context={
-        "request": request,
-        "theme": get_theme(theme_key(request)),
-        "manifest_url": manifest_url,
-        "web_install_url": web_install_url,
-    })

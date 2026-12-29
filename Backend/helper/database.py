@@ -1,5 +1,5 @@
 import re
-from asyncio import create_task
+from asyncio import Lock, create_task
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -17,6 +17,9 @@ from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
 
+# Saving a file reads its whole title, changes it and writes it back: one at a time, or the other file is lost
+library_lock = Lock()
+
 
 def convert_objectid_to_str(document: Dict[str, Any]) -> Dict[str, Any]:
     for key, value in document.items():
@@ -31,6 +34,13 @@ def convert_objectid_to_str(document: Dict[str, Any]) -> Dict[str, Any]:
 
 # Fields a catalog row never shows: the file lists of a title
 META_PROJECTION = {"telegram": 0, "seasons": 0}
+
+
+def _open_client(uri: str):
+    if "://" in uri:
+        return motor.motor_asyncio.AsyncIOMotorClient(uri)
+    from Backend.helper.file_db import open_file_db  # login mode only: needs mongomock-motor
+    return open_file_db(uri)
 
 
 class Database:
@@ -52,7 +62,7 @@ class Database:
             raise ValueError("At least 2 database URIs are required (1 for tracking + 1 for storage).")
         try:
             for index, uri in enumerate(self.db_uris):
-                client = motor.motor_asyncio.AsyncIOMotorClient(uri)
+                client = _open_client(uri)
                 db_key = "tracking" if index == 0 else f"storage_{index}"
                 self.clients[db_key] = client
                 self.dbs[db_key] = client[self.db_name]
@@ -83,20 +93,10 @@ class Database:
         tracking = self.dbs.get("tracking")
         if tracking is not None:
             try:
-                await tracking["custom_catalogs"].create_index([("updated_at", DESCENDING)])
-                await tracking["custom_catalogs"].create_index(
-                    [("items.tmdb_id", ASCENDING), ("items.media_type", ASCENDING)]
-                )
                 await self._ensure_subtitle_indexes(tracking)
             except Exception as e:
                 LOGGER.error(f"Failed creating tracking indexes: {e}")
 
-            try:
-                await tracking["franchises"].create_index(
-                    [("members.tmdb_id", ASCENDING), ("members.media_type", ASCENDING)]
-                )
-            except Exception as e:
-                LOGGER.error(f"Failed creating franchise indexes: {e}")
 
         for db_key in list(self.dbs.keys()):
             if db_key.startswith("storage_"):
@@ -277,10 +277,6 @@ class Database:
         LOGGER.info(f"reload_extra_databases: {message}")
         return {"added": added, "removed": removed, "message": message}
 
-    # The owner, as the bot and the analytics know them
-    async def get_user(self, user_id: int) -> Optional[dict]:
-        return await self.dbs["tracking"]["users"].find_one({"_id": user_id})
-
     # (movie_count, tv_count) totals summed across per-DB stats
     @staticmethod
     def content_totals(db_stats: List[dict]) -> Tuple[int, int]:
@@ -288,461 +284,6 @@ class Database:
         total_tv = sum(stat.get("tv_count", 0) for stat in db_stats)
         return total_movies, total_tv
 
-    async def update_user_interaction(self, user_id: int, first_name: str, username: str):
-        await self.dbs["tracking"]["users"].update_one(
-            {"_id": user_id},
-            {"$set": {"first_name": first_name, "username": username, "last_interaction": datetime.utcnow()}},
-            upsert=True
-        )
-
-    # Custom Catalog Management
-    # Backfill the visibility model on catalogs that predate it
-    @staticmethod
-    def _normalize_catalog(catalog: Optional[dict]) -> Optional[dict]:
-        if not catalog:
-            return catalog
-        if catalog.get("visibility") not in ("public", "owner"):
-            catalog["visibility"] = "public" if catalog.get("visible", True) else "owner"
-        catalog.setdefault("exclusive", False)
-        catalog.setdefault("searchable", False)
-        return catalog
-
-    async def create_custom_catalog(self, name: str, visibility: str = "public") -> Optional[str]:
-        name = (name or "").strip()
-        if not name:
-            return None
-
-        if visibility not in ("public", "owner"):
-            visibility = "public"
-        now = datetime.utcnow()
-        result = await self.dbs["tracking"]["custom_catalogs"].insert_one({
-            "name": name,
-            "visibility": visibility,
-            "visible": visibility != "owner",
-            "exclusive": False,
-            "searchable": False,
-            "items": [],
-            "created_at": now,
-            "updated_at": now,
-        })
-        return str(result.inserted_id)
-
-    #----- slim=True keeps only distinct (media_type, visibility) per item
-    async def get_custom_catalogs(self, visible_only: bool = False, slim: bool = False, item_fields: Optional[tuple] = None) -> List[dict]:
-        pipeline = [{"$match": {"visible": True} if visible_only else {}}, {"$sort": {"updated_at": DESCENDING}}]
-        if slim:
-            pipeline.append({"$addFields": {"items": {"$setUnion": [{"$map": {
-                "input": {"$ifNull": ["$items", []]},
-                "in": {"media_type": "$$this.media_type", "visibility": "$$this.visibility"},
-            }}]}}})
-        if item_fields is not None:
-            pipeline.append({"$addFields": {"item_count": {"$size": {"$ifNull": ["$items", []]}}}})
-            if item_fields:
-                pipeline.append({"$addFields": {"items": {"$map": {
-                    "input": {"$ifNull": ["$items", []]},
-                    "in": {f: f"$$this.{f}" for f in item_fields},
-                }}}})
-            else:
-                pipeline.append({"$project": {"items": 0}})
-        catalogs = await self.dbs["tracking"]["custom_catalogs"].aggregate(pipeline).to_list(None)
-        return [self._normalize_catalog(convert_objectid_to_str(catalog)) for catalog in catalogs]
-
-    async def get_custom_catalog(self, catalog_id: str) -> Optional[dict]:
-        try:
-            catalog = await self.dbs["tracking"]["custom_catalogs"].find_one({"_id": ObjectId(catalog_id)})
-            return self._normalize_catalog(convert_objectid_to_str(catalog)) if catalog else None
-        except Exception:
-            return None
-
-    async def update_custom_catalog(
-        self,
-        catalog_id: str,
-        name: Optional[str] = None,
-        visibility: Optional[str] = None,
-        exclusive: Optional[bool] = None,
-        searchable: Optional[bool] = None,
-    ) -> bool:
-        try:
-            existing = await self.dbs["tracking"]["custom_catalogs"].find_one({"_id": ObjectId(catalog_id)})
-        except Exception:
-            return False
-        if not existing:
-            return False
-
-        update_data = {"updated_at": datetime.utcnow()}
-        if name is not None:
-            clean_name = name.strip()
-            if clean_name:
-                update_data["name"] = clean_name
-
-        # Setting catalog visibility cascades to every title in the catalog
-        cascade = visibility in ("public", "owner")
-        final_visibility = visibility if cascade else existing.get("visibility", "public")
-        if cascade:
-            update_data["visibility"] = visibility
-            update_data["visible"] = visibility != "owner"
-            update_data["items.$[].visibility"] = visibility
-
-        # Exclusive locks every title to this catalog only (never on auto catalogs,
-        # and only meaningful for restricted visibility)
-        is_auto = bool(existing.get("auto"))
-        want_exclusive = None
-        if exclusive is not None and not is_auto:
-            want_exclusive = bool(exclusive) and final_visibility == "owner"
-            update_data["exclusive"] = want_exclusive
-            update_data["searchable"] = bool(searchable) if want_exclusive else False
-
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].update_one(
-                {"_id": ObjectId(catalog_id)},
-                {"$set": update_data}
-            )
-        except Exception:
-            return False
-
-        catalog = await self.dbs["tracking"]["custom_catalogs"].find_one({"_id": ObjectId(catalog_id)})
-        items = catalog.get("items", []) if catalog else []
-
-        # Stamp visibility onto the underlying media documents so the default
-        # Latest/Popular catalogs and search honour it too
-        if cascade:
-            await self._apply_visibility_to_docs(items, final_visibility)
-
-        # Apply/clear exclusivity on the documents and purge from every other catalog
-        if want_exclusive is True:
-            await self._apply_exclusivity_to_docs(items, catalog_id, bool(searchable))
-            await self.purge_items_from_other_catalogs(catalog_id, items)
-        elif want_exclusive is False:
-            await self._clear_exclusivity_from_docs(items)
-
-        return result.modified_count > 0
-
-    # Stamp visibility onto media documents referenced by the given catalog items
-    async def _apply_visibility_to_docs(self, items: List[dict], visibility: str) -> None:
-        groups: Dict[Tuple[int, str], List[int]] = {}
-        for it in items or []:
-            try:
-                db_index = int(it.get("db_index", 1))
-                collection = self._collection_for(it.get("media_type", "movie"))
-                groups.setdefault((db_index, collection), []).append(int(it.get("tmdb_id")))
-            except (TypeError, ValueError):
-                continue
-        for (db_index, collection), ids in groups.items():
-            db_key = f"storage_{db_index}"
-            if db_key not in self.dbs:
-                continue
-            try:
-                # Metadata-only change: never touch updated_on (keeps Latest order)
-                await self.dbs[db_key][collection].update_many(
-                    {"tmdb_id": {"$in": ids}},
-                    {"$set": {"visibility": visibility}},
-                )
-            except Exception as e:
-                LOGGER.error(f"_apply_visibility_to_docs failed for {db_key}.{collection}: {e}")
-
-    # Group catalog items into {(db_index, collection): [tmdb_id, ...]}
-    def _group_items_by_storage(self, items: List[dict]) -> Dict[Tuple[int, str], List[int]]:
-        groups: Dict[Tuple[int, str], List[int]] = {}
-        for it in items or []:
-            try:
-                db_index = int(it.get("db_index", 1))
-                collection = self._collection_for(it.get("media_type", "movie"))
-                groups.setdefault((db_index, collection), []).append(int(it.get("tmdb_id")))
-            except (TypeError, ValueError):
-                continue
-        return groups
-
-    # Lock the given titles to a single catalog (source of truth on the docs)
-    async def _apply_exclusivity_to_docs(self, items: List[dict], catalog_id: str, searchable: bool) -> None:
-        for (db_index, collection), ids in self._group_items_by_storage(items).items():
-            db_key = f"storage_{db_index}"
-            if db_key not in self.dbs:
-                continue
-            try:
-                # Metadata-only change: never touch updated_on (keeps Latest order)
-                await self.dbs[db_key][collection].update_many(
-                    {"tmdb_id": {"$in": ids}},
-                    {"$set": {"exclusive_catalog_id": str(catalog_id), "exclusive_searchable": bool(searchable)}},
-                )
-            except Exception as e:
-                LOGGER.error(f"_apply_exclusivity_to_docs failed for {db_key}.{collection}: {e}")
-
-    # Unlock the given titles so they return to default/auto/other catalogs
-    async def _clear_exclusivity_from_docs(self, items: List[dict]) -> None:
-        for (db_index, collection), ids in self._group_items_by_storage(items).items():
-            db_key = f"storage_{db_index}"
-            if db_key not in self.dbs:
-                continue
-            try:
-                # Unlocking is metadata-only: keep updated_on so titles slot back into
-                # their original place in Latest (auto.synced reset lets sync re-add)
-                await self.dbs[db_key][collection].update_many(
-                    {"tmdb_id": {"$in": ids}},
-                    {"$unset": {"exclusive_catalog_id": "", "exclusive_searchable": ""},
-                     "$set": {"auto_catalog.synced": False}},
-                )
-            except Exception as e:
-                LOGGER.error(f"_clear_exclusivity_from_docs failed for {db_key}.{collection}: {e}")
-
-    # Remove the given titles from every catalog except the one that owns them
-    async def purge_items_from_other_catalogs(self, catalog_id: str, items: List[dict]) -> None:
-        ids_by_type: Dict[str, set] = {}
-        for it in items or []:
-            try:
-                ids_by_type.setdefault(self._collection_for(it.get("media_type", "movie")), set()).add(int(it.get("tmdb_id")))
-            except (TypeError, ValueError):
-                continue
-        if not ids_by_type:
-            return
-        coll = self.dbs["tracking"]["custom_catalogs"]
-        now = datetime.utcnow()
-        for media_type, ids in ids_by_type.items():
-            id_list = list(ids)
-            try:
-                await coll.update_many(
-                    {"_id": {"$ne": ObjectId(catalog_id)},
-                     "items": {"$elemMatch": {"tmdb_id": {"$in": id_list}, "media_type": media_type}}},
-                    {"$pull": {"items": {"tmdb_id": {"$in": id_list}, "media_type": media_type}},
-                     "$set": {"updated_at": now}},
-                )
-            except Exception as e:
-                LOGGER.error(f"purge_items_from_other_catalogs failed: {e}")
-
-    # Mark a single freshly-added title exclusive to its catalog
-    async def mark_item_exclusive(self, catalog_id: str, tmdb_id: int, db_index: int, media_type: str, searchable: bool) -> None:
-        item = {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": self._collection_for(media_type)}
-        await self._apply_exclusivity_to_docs([item], catalog_id, searchable)
-        await self.purge_items_from_other_catalogs(catalog_id, [item])
-
-    # Clear exclusivity for a single title (e.g. removed from its catalog)
-    async def clear_item_exclusive(self, tmdb_id: int, db_index: int, media_type: str) -> None:
-        item = {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": self._collection_for(media_type)}
-        await self._clear_exclusivity_from_docs([item])
-
-    # Set a title's own visibility (source of truth for default + custom catalogs)
-    async def set_media_visibility(
-        self, tmdb_id: int, db_index: int, media_type: str,
-        visibility: str,
-    ) -> int:
-        if visibility not in ("public", "owner"):
-            return 0
-        collection = self._collection_for(media_type)
-        now = datetime.utcnow()
-
-        db_key = f"storage_{int(db_index)}"
-        if db_key in self.dbs:
-            try:
-                # Metadata-only change: never touch updated_on (keeps Latest order)
-                await self.dbs[db_key][collection].update_one(
-                    {"tmdb_id": int(tmdb_id)},
-                    {"$set": {"visibility": visibility}},
-                )
-            except Exception as e:
-                LOGGER.error(f"set_media_visibility doc update failed: {e}")
-
-        # Keep any catalog items in sync so custom-catalog filtering matches
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].update_many(
-                {"items": {"$elemMatch": {"tmdb_id": int(tmdb_id), "db_index": int(db_index), "media_type": collection}}},
-                {"$set": {
-                    "items.$.visibility": visibility,
-                    "updated_at": now,
-                }},
-            )
-            return result.modified_count
-        except Exception:
-            return 0
-
-    # A title's own visibility (from its media document)
-    async def get_media_visibility(self, tmdb_id: int, db_index: int, media_type: str) -> Optional[dict]:
-        doc = await self.get_document(media_type, int(tmdb_id), int(db_index))
-        if not doc:
-            return None
-        return {"visibility": doc.get("visibility") or "public"}
-
-    async def delete_custom_catalog(self, catalog_id: str) -> bool:
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].delete_one({"_id": ObjectId(catalog_id)})
-            return result.deleted_count > 0
-        except Exception:
-            return False
-
-    async def add_item_to_custom_catalog(
-        self, catalog_id: str, tmdb_id: int, db_index: int, media_type: str
-    ) -> bool:
-        media_type = self._collection_for(media_type)
-        doc = await self.get_document(media_type, int(tmdb_id), int(db_index))
-        item = {
-            "tmdb_id": int(tmdb_id),
-            "db_index": int(db_index),
-            "media_type": media_type,
-            "added_at": datetime.utcnow(),
-            "visibility": (doc.get("visibility") if doc else None) or "public",
-        }
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].update_one(
-                {
-                    "_id": ObjectId(catalog_id),
-                    "items": {
-                        "$not": {
-                            "$elemMatch": {
-                                "tmdb_id": int(tmdb_id),
-                                "db_index": int(db_index),
-                                "media_type": media_type,
-                            }
-                        }
-                    },
-                },
-                {
-                    "$push": {"items": {"$each": [item], "$position": 0}},
-                    "$set": {"updated_at": datetime.utcnow()},
-                }
-            )
-            return result.modified_count > 0
-        except Exception:
-            return False
-
-    async def remove_item_from_custom_catalog(
-        self, catalog_id: str, tmdb_id: int, db_index: int, media_type: str
-    ) -> bool:
-        media_type = self._collection_for(media_type)
-        try:
-            result = await self.dbs["tracking"]["custom_catalogs"].update_one(
-                {"_id": ObjectId(catalog_id)},
-                {
-                    "$pull": {
-                        "items": {
-                            "tmdb_id": int(tmdb_id),
-                            "db_index": int(db_index),
-                            "media_type": media_type,
-                        }
-                    },
-                    "$set": {"updated_at": datetime.utcnow()},
-                }
-            )
-            return result.modified_count > 0
-        except Exception:
-            return False
-
-    async def find_media_doc(self, media_type: str, tmdb_id: int) -> Optional[Tuple[dict, int]]:
-        # Locate a media doc by tmdb_id across storage DBs -> (doc, db_index) or None
-        collection_name = self._collection_for(media_type)
-        try:
-            tmdb_id = int(tmdb_id)
-        except (TypeError, ValueError):
-            return None
-
-        for i in range(1, self.current_db_index + 1):
-            db_key = f"storage_{i}"
-            if db_key not in self.dbs:
-                continue
-            doc = await self.dbs[db_key][collection_name].find_one({"tmdb_id": tmdb_id})
-            if doc:
-                doc["db_index"] = i
-                return doc, i
-        return None
-
-    async def purge_media_from_catalogs(self, tmdb_id: int, media_type: str) -> int:
-        # Remove a media item from every catalog (auto + manual) by tmdb_id + media_type
-        if tmdb_id in (None, "", 0):
-            return 0
-        try:
-            tmdb_id = int(tmdb_id)
-        except (TypeError, ValueError):
-            return 0
-
-        media_type = self._collection_for(media_type)
-        collection = self.dbs["tracking"]["custom_catalogs"]
-        now = datetime.utcnow()
-        try:
-            result = await collection.update_many(
-                {"items": {"$elemMatch": {"tmdb_id": tmdb_id, "media_type": media_type}}},
-                [
-                    {
-                        "$set": {
-                            "items": {
-                                "$filter": {
-                                    "input": "$items",
-                                    "as": "it",
-                                    "cond": {
-                                        "$not": [
-                                            {
-                                                "$and": [
-                                                    {"$eq": ["$$it.tmdb_id", tmdb_id]},
-                                                    {"$eq": ["$$it.media_type", media_type]},
-                                                ]
-                                            }
-                                        ]
-                                    },
-                                }
-                            }
-                        }
-                    },
-                    {"$set": {"item_count": {"$size": "$items"}, "updated_at": now}},
-                ],
-            )
-            if result.modified_count:
-                LOGGER.info(
-                    f"Purged {media_type} tmdb_id {tmdb_id} from "
-                    f"{result.modified_count} catalog(s)."
-                )
-            return result.modified_count
-        except Exception as e:
-            LOGGER.error(f"Failed to purge tmdb_id {tmdb_id} from catalogs: {e}")
-            return 0
-
-    async def custom_catalog_contains_item(
-        self, catalog_id: str, tmdb_id: int, db_index: int, media_type: str
-    ) -> bool:
-        media_type = self._collection_for(media_type)
-        try:
-            catalog = await self.dbs["tracking"]["custom_catalogs"].find_one({
-                "_id": ObjectId(catalog_id),
-                "items": {
-                    "$elemMatch": {
-                        "tmdb_id": int(tmdb_id),
-                        "db_index": int(db_index),
-                        "media_type": media_type,
-                    }
-                }
-            })
-            return bool(catalog)
-        except Exception:
-            return False
-
-    async def get_custom_catalog_items(
-        self, catalog_id: str, media_type: Optional[str] = None, page: int = 1, page_size: int = 24
-    ) -> dict:
-        catalog = await self.get_custom_catalog(catalog_id)
-        if not catalog:
-            return {"catalog": None, "items": [], "total_count": 0, "current_page": page, "total_pages": 0}
-
-        db_media_type = None
-        if media_type:
-            db_media_type = self._collection_for(media_type)
-
-        raw_items = catalog.get("items", []) or []
-        if db_media_type:
-            raw_items = [item for item in raw_items if item.get("media_type") == db_media_type]
-        raw_items = sorted(raw_items, key=lambda i: str(i.get("release_date") or ""), reverse=True)
-
-        total_count = len(raw_items)
-        skip = (page - 1) * page_size
-        selected_items = raw_items[skip:skip + page_size]
-
-        hydrated_items = await self.get_documents(selected_items)
-
-        total_pages = (total_count + page_size - 1) // page_size if total_count else 0
-        return {
-            "catalog": catalog,
-            "items": hydrated_items,
-            "total_count": total_count,
-            "current_page": page,
-            "total_pages": total_pages,
-        }
-
-
-    # Helper Methods for Repeated Logic
     def _get_sort_dict(self, sort_params: List[Tuple[str, str]]) -> Dict[str, int]:
         if sort_params:
             sort_field, sort_direction = sort_params[0]
@@ -797,7 +338,7 @@ class Database:
 
             cursor = (
                 cursor
-                .sort(sort_dict)
+                .sort({**sort_dict, "_id": ASCENDING})  # equal values need a fixed order, or pages repeat and miss titles
                 .skip(skip if db_index == start_db_index else 0)
                 .limit(page_size - len(results))
             )
@@ -823,6 +364,7 @@ class Database:
             return True
         except Exception as e:
             LOGGER.error(f"Error moving document to {current_db_key}: {e}")
+            document["db_index"] = old_db_index  # the caller saves it where it was
             return False
 
     async def _handle_storage_error(self, func, *args, total_storage_dbs: int) -> Optional[Any]:
@@ -870,7 +412,11 @@ class Database:
                 except (TypeError, ValueError):
                     pass
             if not doc and title and release_year:
-                doc = await col.find_one({"title": title, "release_year": release_year})
+                same_name = {"title": title, "release_year": release_year}
+                # Films only: sources can disagree on the IMDb id of one show, and it must not be split in two
+                if collection_name == "movie" and str(imdb_id).startswith("tt"):
+                    same_name["imdb_id"] = {"$not": re.compile("^tt")}
+                doc = await col.find_one(same_name)
             if doc:
                 return doc, f"storage_{db_index}", db_index
         return None, None, None
@@ -947,7 +493,6 @@ class Database:
 
                 if len(new_telegram) == 0:
                     await db["movie"].delete_one({"_id": movie["_id"]})
-                    await self.purge_media_from_catalogs(movie.get("tmdb_id"), "movie")
                 else:
                     movie["telegram"] = new_telegram
                     movie["updated_on"] = datetime.utcnow()
@@ -978,7 +523,6 @@ class Database:
 
                 if len(tv["seasons"]) == 0:
                     await db["tv"].delete_one({"_id": tv["_id"]})
-                    await self.purge_media_from_catalogs(tv.get("tmdb_id"), "tv")
                 else:
                     tv["updated_on"] = datetime.utcnow()
                     await db["tv"].replace_one({"_id": tv["_id"]}, tv)
@@ -1099,6 +643,7 @@ class Database:
         try:
             chat_id = int(f"-100{part['chat_id']}")
             msg_id = int(part["msg_id"])
+            LOGGER.info(f"Deleting Telegram message {msg_id} in {chat_id}: split part {part.get('part_number')}")
             create_task(delete_message(chat_id, msg_id))
         except Exception as e:
             LOGGER.error(f"Failed to delete split part message: {e}")
@@ -1138,6 +683,7 @@ class Database:
                 q["id"] = new_id
                 q["size"] = new_size
                 q["name"] = quality_to_update.get("name", q.get("name"))
+                q.pop("is_dead", None)  # a fresh part arrived; the link checker re-flags if still broken
                 merged = True
             result.append(q)
 
@@ -1186,12 +732,40 @@ class Database:
                 continue
             if same_release_target(q.get("name"), incoming.get("name"), media_type):
                 stale.append(q)
-            else:
-                LOGGER.warning(
-                    f"Replace Mode: kept '{q.get('name')}' next to '{incoming.get('name')}': "
-                    "the names describe different content, nothing was deleted."
-                )
+            # Other same-quality files (different episodes/releases) are
+            # expected non-candidates — not worth a warning per pair.
         return stale
+
+    @staticmethod
+    def _replacement_approved(existing: dict, incoming: dict, status: Optional[dict]) -> bool:
+        """Quality Hierarchy System: Replace Mode deletes ``existing`` only if
+        ``incoming`` is an actual upgrade (or same quality + smaller size).
+        Prevents e.g. a BluRay/HEVC file being deleted and replaced by a
+        weaker x264 re-upload that carries the same resolution label.
+
+        The size of a split part is not the size of its release, so a split
+        part is compared with its size unknown."""
+        if existing.get("is_dead"):
+            return True
+        should_replace, reason = QualityChecker.should_replace_quality(
+            existing_quality_label=existing.get("quality", ""),
+            existing_quality_name=existing.get("name", ""),
+            existing_quality_size=existing.get("size", ""),
+            new_quality_label=incoming.get("quality", ""),
+            new_quality_name=incoming.get("name", ""),
+            new_quality_size="" if incoming.get("group_key") else incoming.get("size", ""),
+        )
+        if not should_replace:
+            LOGGER.warning(f"Quality replacement blocked: {reason}")
+            if status is not None:
+                status["quality_downgrade_blocked"] = True
+            return False
+        LOGGER.info(f"Quality replacement approved: {reason}")
+        LOGGER.warning(
+            f"Replace Mode: '{incoming.get('name')}' replaces '{existing.get('name')}'; "
+            "the older file's Telegram message is deleted."
+        )
+        return True
 
     async def _apply_quality_update(
         self, existing_qualities: List[dict], quality_to_update: dict,
@@ -1202,9 +776,12 @@ class Database:
         replace_mode = SettingsManager.current().replace_mode
 
         if incoming_group_key:
-            # Incoming is a split part.
+            # Incoming is a split part. It replaces an older file under the
+            # same rule as a single file: only when it is the better release.
             if replace_mode:
                 stale = self._replaceable(existing_qualities, quality_to_update, media_type)
+                if stale and not self._replacement_approved(stale[0], quality_to_update, status):
+                    return existing_qualities
                 for q in stale:
                     await self._queue_quality_deletion(q)
                 existing_qualities = [
@@ -1215,27 +792,8 @@ class Database:
         # Incoming is a normal (non-split) file.
         if replace_mode:
             stale = self._replaceable(existing_qualities, quality_to_update, media_type)
-
-            # Quality Hierarchy System: only replace if the new file is an actual
-            # upgrade (or same quality + smaller size). Prevents e.g. a BluRay/HEVC
-            # file being silently deleted and replaced by a weaker x264 re-upload
-            # just because both are tagged with the same resolution label.
-            if stale:
-                existing_entry = stale[0]
-                should_replace, reason = QualityChecker.should_replace_quality(
-                    existing_quality_label=existing_entry.get("quality", ""),
-                    existing_quality_name=existing_entry.get("name", ""),
-                    existing_quality_size=existing_entry.get("size", ""),
-                    new_quality_label=quality_to_update.get("quality", ""),
-                    new_quality_name=quality_to_update.get("name", ""),
-                    new_quality_size=quality_to_update.get("size", ""),
-                )
-                if not should_replace:
-                    LOGGER.warning(f"Quality replacement blocked: {reason}")
-                    if status is not None:
-                        status["quality_downgrade_blocked"] = True
-                    return existing_qualities
-                LOGGER.info(f"Quality replacement approved: {reason}")
+            if stale and not self._replacement_approved(stale[0], quality_to_update, status):
+                return existing_qualities
 
             for q in stale:
                 await self._queue_quality_deletion(q)
@@ -1249,7 +807,7 @@ class Database:
         if SettingsManager.current().duplicate_protection and not is_personal:
             key = self._dup_key(quality_to_update)
             for q in existing_qualities:
-                if not q.get("group_key") and self._dup_key(q) == key:
+                if not q.get("group_key") and not q.get("is_dead") and self._dup_key(q) == key:
                     LOGGER.info(f"Duplicate protection: skipped existing stream '{quality_to_update.get('name')}'.")
                     if status is not None:
                         status["duplicate_skipped"] = True
@@ -1441,7 +999,6 @@ class Database:
                 LOGGER.error(f"Error moving TV show to {current_db_key}: {e}")
                 if any(keyword in str(e).lower() for keyword in ["storage", "quota"]):
                     return await self._handle_storage_error(self.update_tv_show, tv_show_data, total_storage_dbs=total_storage_dbs)
-            return tv_id
 
         try:
             await self.dbs[existing_db_key]["tv"].replace_one({"_id": tv_id}, existing_tv)
@@ -1713,6 +1270,14 @@ class Database:
         document = await self.dbs[db_key][collection_name].find_one({"tmdb_id": int(tmdb_id)})
         return convert_objectid_to_str(document) if document else None
 
+    # A title and the number of the storage database that holds it, or None
+    async def find_media_doc(self, media_type: str, tmdb_id: int) -> Optional[Tuple[Dict[str, Any], int]]:
+        for db_index in range(1, len(self.dbs)):
+            document = await self.get_document(media_type, tmdb_id, db_index)
+            if document:
+                return document, db_index
+        return None
+
     async def get_documents(self, refs: List[Dict[str, Any]], projection: Optional[dict] = None) -> List[Dict[str, Any]]:
         if not refs:
             return []
@@ -1822,6 +1387,7 @@ class Database:
                 return
             chat_id = int(f"-100{decoded['chat_id']}")
             msg_id = int(decoded["msg_id"])
+            LOGGER.info(f"Deleting Telegram message {msg_id} in {chat_id}: '{quality.get('name')}'")
             create_task(delete_message(chat_id, msg_id))
         except Exception as e:
             LOGGER.error(f"Failed to queue file for deletion: {e}")
@@ -1843,7 +1409,6 @@ class Database:
 
         result = await self.dbs[db_key][collection_name].delete_one({"tmdb_id": tmdb_id})
         if result.deleted_count > 0:
-            await self.purge_media_from_catalogs(tmdb_id, collection_name)
             LOGGER.info(f"{media_type} with tmdb_id {tmdb_id} deleted successfully.")
             return True
         LOGGER.info(f"No document found with tmdb_id {tmdb_id}.")
@@ -1889,7 +1454,6 @@ class Database:
                 movie["telegram"] = [q for q in movie.get("telegram", []) if q.get("id") != stream_id_hash]
                 if len(movie["telegram"]) == 0:
                     await db["movie"].delete_one({"_id": movie["_id"]})
-                    await self.purge_media_from_catalogs(movie.get("tmdb_id"), "movie")
                 else:
                     movie['updated_on'] = datetime.utcnow()
                     await db["movie"].replace_one({"_id": movie["_id"]}, movie)
@@ -1911,7 +1475,6 @@ class Database:
                                         tv["seasons"] = [s for s in tv.get("seasons", []) if s.get("season_number") != season.get("season_number")]
                                         if len(tv["seasons"]) == 0:
                                             await db["tv"].delete_one({"_id": tv["_id"]})
-                                            await self.purge_media_from_catalogs(tv.get("tmdb_id"), "tv")
                                             return True
                                 tv['updated_on'] = datetime.utcnow()
                                 await db["tv"].replace_one({"_id": tv["_id"]}, tv)
@@ -2320,6 +1883,11 @@ class Database:
         new_tmdb_id = int(metadata.get("tmdb_id") or tmdb_id)
         new_imdb_id = _pick("imdb_id")
 
+        # Another title: these still name the wrong one, and files are matched by them
+        old_imdb_id = str(current_doc.get("imdb_id") or "")
+        if old_imdb_id.startswith("tt") and new_imdb_id != old_imdb_id:
+            current_doc.update({key: metadata.get(key) for key in ("kitsu_id", "original_title", "title_english")})
+
         if collection_name == "movie":
             current_doc.update({
                 "tmdb_id": new_tmdb_id,
@@ -2385,8 +1953,9 @@ class Database:
                     existing_other[field] = current_doc[field]
             existing_other["updated_on"] = datetime.utcnow()
 
-            await collection.delete_one({"_id": source_id})
+            # Saved first: if this fails, the files are still under the old title
             await collection.replace_one({"_id": existing_other["_id"]}, existing_other)
+            await collection.delete_one({"_id": source_id})
 
             updated_doc = await collection.find_one({"_id": existing_other["_id"]})
             return convert_objectid_to_str(updated_doc) if updated_doc else None
@@ -2427,21 +1996,6 @@ class Database:
         titles.sort(key=lambda t: (t["media_type"], t["tmdb_id"], t["db_index"]))
         return titles
 
-    async def list_franchises(self) -> List[dict]:
-        franchises = [doc async for doc in self.dbs["tracking"]["franchises"].find({})]
-        franchises.sort(key=lambda f: (str(f.get("name") or "").lower(), str(f.get("_id"))))
-        return franchises
-
-    async def get_franchise(self, franchise_id: str) -> Optional[dict]:
-        return await self.dbs["tracking"]["franchises"].find_one({"_id": str(franchise_id)})
-
-    async def save_franchise(self, franchise: dict) -> None:
-        await self.dbs["tracking"]["franchises"].replace_one({"_id": franchise["_id"]}, franchise, upsert=True)
-
-    async def delete_franchise(self, franchise_id: str) -> bool:
-        result = await self.dbs["tracking"]["franchises"].delete_one({"_id": str(franchise_id)})
-        return result.deleted_count > 0
-
     # AniList relations read during detection, so nothing asks AniList at playback time
     async def get_anilist_relations(self, max_age: Optional[timedelta] = None) -> Dict[int, List[dict]]:
         query: Dict[str, Any] = {}
@@ -2464,258 +2018,3 @@ class Database:
                 upsert=True,
             )
 
-    # Consolidate scattered multi-part streams in MongoDB without wiping manual library data
-    async def consolidate_multiparts(self) -> dict:
-        from Backend.helper.split_files import parse_split_info
-        from Backend.helper.metadata import metadata
-        from Backend.helper.encrypt import decode_string
-
-        consolidated_movies = 0
-        consolidated_episodes = 0
-        migrated_from_tv = 0
-
-        total_storage_dbs = len(self.dbs) - 1
-
-        for i in range(1, total_storage_dbs + 1):
-            db_key = f"storage_{i}"
-            if db_key not in self.dbs:
-                continue
-            storage = self.dbs[db_key]
-
-            # 1. Consolidate Movie streams
-            async for movie in storage["movie"].find():
-                qualities = movie.get("telegram") or []
-                if not qualities:
-                    continue
-
-                new_qualities = []
-                group_map = {}
-                changed = False
-
-                for q in qualities:
-                    group_key = q.get("group_key")
-                    name = q.get("name") or ""
-                    split_info = parse_split_info(name)
-
-                    if not group_key and split_info:
-                        clean_group = split_info[0]
-                        q_label = q.get("quality") or "HD"
-                        group_key = f"{q_label}:{clean_group}"
-                        q["group_key"] = group_key
-                        changed = True
-
-                    if group_key:
-                        if group_key not in group_map:
-                            group_map[group_key] = []
-                        group_map[group_key].append(q)
-                    else:
-                        new_qualities.append(q)
-
-                for gkey, q_list in group_map.items():
-                    if len(q_list) == 1 and q_list[0].get("parts") and len(q_list[0]["parts"]) > 1:
-                        new_qualities.append(q_list[0])
-                        continue
-
-                    all_parts = []
-                    sample_q = q_list[0]
-                    for q in q_list:
-                        if q.get("parts"):
-                            for p in q["parts"]:
-                                all_parts.append(p if isinstance(p, dict) else p.dict())
-                        else:
-                            name = q.get("name") or ""
-                            s_info = parse_split_info(name)
-                            part_num = s_info[1] if s_info else 1
-                            try:
-                                decoded = await decode_string(q["id"])
-                                if isinstance(decoded, dict) and "chat_id" in decoded:
-                                    all_parts.append({
-                                        "part_number": part_num,
-                                        "chat_id": decoded["chat_id"],
-                                        "msg_id": decoded["msg_id"],
-                                        "size_bytes": 0,
-                                    })
-                            except Exception:
-                                pass
-
-                    if all_parts:
-                        unique_parts = {}
-                        for p in all_parts:
-                            p_num = p.get("part_number") or 1
-                            unique_parts[p_num] = p
-                        parts_list = sorted(unique_parts.values(), key=lambda x: x.get("part_number", 0))
-
-                        archive = "zip" if str(gkey).endswith(".zip") else None
-                        new_id, new_size = await self._build_part_id_and_size(parts_list, archive)
-                        sample_q["parts"] = parts_list
-                        sample_q["id"] = new_id
-                        sample_q["size"] = new_size
-                        sample_q["group_key"] = gkey
-                        new_qualities.append(sample_q)
-                        if len(q_list) > 1:
-                            changed = True
-                            consolidated_movies += 1
-                    else:
-                        new_qualities.extend(q_list)
-
-                if changed:
-                    movie["telegram"] = new_qualities
-                    movie["updated_on"] = datetime.utcnow()
-                    await storage["movie"].replace_one({"_id": movie["_id"]}, movie)
-
-            # 2. Consolidate TV Show Episode streams & Migrate misidentified Movie split parts
-            async for tv in storage["tv"].find():
-                seasons = tv.get("seasons") or []
-                tv_changed = False
-                is_bogus_tv_for_movie = False
-
-                all_episodes = []
-                for s in seasons:
-                    all_episodes.extend(s.get("episodes") or [])
-
-                if all_episodes and len(seasons) == 1:
-                    first_names = []
-                    for ep in all_episodes:
-                        for q in (ep.get("telegram") or []):
-                            if q.get("name"):
-                                first_names.append(q["name"])
-
-                    if first_names and len(first_names) == len(all_episodes):
-                        split_bases = [parse_split_info(n) for n in first_names]
-                        if all(sb is not None for sb in split_bases):
-                            base_keys = set(sb[0] for sb in split_bases)
-                            if len(base_keys) == 1:
-                                is_bogus_tv_for_movie = True
-
-                if is_bogus_tv_for_movie:
-                    raw_sample_name = first_names[0]
-                    first_ep = all_episodes[0]
-                    first_q = (first_ep.get("telegram") or [])[0]
-                    first_id = first_q.get("id")
-                    chat_id = 0
-                    msg_id = 0
-                    try:
-                        dec = await decode_string(first_id)
-                        if isinstance(dec, dict):
-                            chat_id = dec.get("chat_id") or 0
-                            msg_id = dec.get("msg_id") or 0
-                    except Exception:
-                        pass
-
-                    movie_meta = await metadata(raw_sample_name, chat_id, msg_id)
-                    if movie_meta and movie_meta.get("media_type") == "movie":
-                        all_movie_parts = []
-                        for ep in all_episodes:
-                            for q in (ep.get("telegram") or []):
-                                s_info = parse_split_info(q.get("name") or "")
-                                p_num = s_info[1] if s_info else ep.get("episode_number") or 1
-                                try:
-                                    d = await decode_string(q["id"])
-                                    if isinstance(d, dict) and "chat_id" in d:
-                                        all_movie_parts.append({
-                                            "part_number": p_num,
-                                            "chat_id": d["chat_id"],
-                                            "msg_id": d["msg_id"],
-                                            "size_bytes": 0,
-                                        })
-                                except Exception:
-                                    pass
-                        if all_movie_parts:
-                            archive = "zip" if str(movie_meta.get("group_key", "")).endswith(".zip") else None
-                            p_id, p_size = await self._build_part_id_and_size(all_movie_parts, archive)
-                            first_q["parts"] = all_movie_parts
-                            first_q["id"] = p_id
-                            first_q["size"] = p_size
-                            movie_meta["telegram"] = [first_q]
-
-                            await self.insert_media(
-                                movie_meta,
-                                channel=chat_id,
-                                msg_id=msg_id,
-                                size=p_size,
-                                name=raw_sample_name,
-                            )
-                            await storage["tv"].delete_one({"_id": tv["_id"]})
-                            migrated_from_tv += 1
-                            continue
-
-                # Normal TV episode consolidation
-                for season in seasons:
-                    for ep in (season.get("episodes") or []):
-                        ep_qualities = ep.get("telegram") or []
-                        if not ep_qualities:
-                            continue
-                        new_ep_q = []
-                        ep_group_map = {}
-                        ep_changed = False
-
-                        for q in ep_qualities:
-                            gkey = q.get("group_key")
-                            name = q.get("name") or ""
-                            s_info = parse_split_info(name)
-                            if not gkey and s_info:
-                                gkey = f"{q.get('quality', 'HD')}:{s_info[0]}"
-                                q["group_key"] = gkey
-                                ep_changed = True
-                            if gkey:
-                                if gkey not in ep_group_map:
-                                    ep_group_map[gkey] = []
-                                ep_group_map[gkey].append(q)
-                            else:
-                                new_ep_q.append(q)
-
-                        for gk, ql in ep_group_map.items():
-                            if len(ql) == 1 and ql[0].get("parts") and len(ql[0]["parts"]) > 1:
-                                new_ep_q.append(ql[0])
-                                continue
-                            parts = []
-                            sq = ql[0]
-                            for q in ql:
-                                if q.get("parts"):
-                                    for p in q["parts"]:
-                                        parts.append(p if isinstance(p, dict) else p.dict())
-                                else:
-                                    s_inf = parse_split_info(q.get("name") or "")
-                                    p_num = s_inf[1] if s_inf else 1
-                                    try:
-                                        dec = await decode_string(q["id"])
-                                        if isinstance(dec, dict) and "chat_id" in dec:
-                                            parts.append({
-                                                "part_number": p_num,
-                                                "chat_id": dec["chat_id"],
-                                                "msg_id": dec["msg_id"],
-                                                "size_bytes": 0,
-                                            })
-                                    except Exception:
-                                        pass
-                            if parts:
-                                u_parts = {p.get("part_number", 1): p for p in parts}
-                                s_parts = sorted(u_parts.values(), key=lambda x: x.get("part_number", 0))
-                                nid, nsize = await self._build_part_id_and_size(s_parts)
-                                sq["parts"] = s_parts
-                                sq["id"] = nid
-                                sq["size"] = nsize
-                                sq["group_key"] = gk
-                                new_ep_q.append(sq)
-                                if len(ql) > 1:
-                                    ep_changed = True
-                                    consolidated_episodes += 1
-                            else:
-                                new_ep_q.extend(ql)
-
-                        if ep_changed:
-                            ep["telegram"] = new_ep_q
-                            tv_changed = True
-
-                if tv_changed:
-                    tv["seasons"] = seasons
-                    tv["updated_on"] = datetime.utcnow()
-                    await storage["tv"].replace_one({"_id": tv["_id"]}, tv)
-
-        return {
-            "status": "success",
-            "consolidated_movies": consolidated_movies,
-            "consolidated_episodes": consolidated_episodes,
-            "migrated_from_tv": migrated_from_tv,
-            "message": f"Multi-part consolidation complete: {consolidated_movies} movies consolidated, {consolidated_episodes} episodes consolidated, {migrated_from_tv} misidentified movies migrated from TV.",
-        }

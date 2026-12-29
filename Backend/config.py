@@ -26,28 +26,37 @@ class Telegram:
     # Required: Database URIs
     DATABASE = [db.strip() for db in (getenv("DATABASE") or "").split(",") if db.strip()]
 
+    # Login mode: no bot and no MongoDB. The user's own Telegram login does the
+    # bots' work, and the library is two files in DATA_DIR. It is an explicit switch
+    # because a DATABASE or BOT_TOKEN can also come from Windows' own variables.
+    LOGIN_MODE = getenv("LOGIN_MODE", "").strip().lower() == "true"
+    DATA_DIR   = getenv("DATA_DIR", "").strip() or path.join(path.dirname(path.dirname(__file__)), "data")
+    # Set by the Nuvio app that runs this server hidden: its requests carry the key
+    # instead of a panel login, and the server stops when the app does.
+    APP_KEY    = getenv("APP_KEY", "").strip()
+    if LOGIN_MODE:
+        DATABASE = [path.join(DATA_DIR, "tracking.db"), path.join(DATA_DIR, "library.db")]
+
     # Required: Server
     PORT     = _int_env("PORT", 8000)
+    # This PC only. Set HOST=0.0.0.0 to let other devices connect (also set BASE_URL to this PC's address).
+    HOST     = getenv("HOST", "").strip() or "127.0.0.1"
     OWNER_ID = _int_env("OWNER_ID")
 
     # Read/Write via SettingsManager
     REPLACE_MODE                  = getenv("REPLACE_MODE", "false").lower() == "true"
-    DUPLICATE_PROTECTION          = getenv("DUPLICATE_PROTECTION", "true").lower() == "true"
+    # It deletes the second copy from Telegram, so in login mode the user has to turn it on
+    DUPLICATE_PROTECTION          = getenv("DUPLICATE_PROTECTION", "false" if LOGIN_MODE else "true").lower() == "true"
     HIDE_CATALOG                  = getenv("HIDE_CATALOG", "false").lower() == "true"
     AUTH_CHANNEL                  = [c.strip() for c in (getenv("AUTH_CHANNEL") or "").split(",") if c.strip()]
     TMDB_API                      = getenv("TMDB_API", "")
     TVDB_API                       = getenv("TVDB_API", "")
     BASE_URL                      = getenv("BASE_URL", "").rstrip("/")
-    UPSTREAM_REPO                 = getenv("UPSTREAM_REPO", "")
-    UPSTREAM_BRANCH               = getenv("UPSTREAM_BRANCH", "")
     ADMIN_USERNAME                = getenv("ADMIN_USERNAME", "admin")
     ADMIN_PASSWORD                = getenv("ADMIN_PASSWORD", "admin")
     HTTP_PROXY_URL                = getenv("HTTP_Proxy_URL", "")
-    SHOW_PROXY_AND_NON_PROXY_BOTH = getenv("SHOW_ProxyAndNonProxyBoth", "false").lower() == "true"
 
     # WebDAV (optional env fallback; prefer Settings page)
-    WEBDAV_USER     = getenv("WEBDAV_USER", "")
-    WEBDAV_PASSWORD = getenv("WEBDAV_PASSWORD", "")
 
 
 # Required settings that are missing or unusable, as messages for the person setting up
@@ -57,6 +66,8 @@ def config_problems() -> list[str]:
         problems.append("API_ID is missing or not a number. Get it from https://my.telegram.org.")
     if not Telegram.API_HASH:
         problems.append("API_HASH is missing. Get it from https://my.telegram.org.")
+    if Telegram.LOGIN_MODE:
+        return problems
     if not Telegram.BOT_TOKEN:
         problems.append("BOT_TOKEN is missing. Create a bot with @BotFather and paste its token.")
     if len(Telegram.DATABASE) < 2:
@@ -80,6 +91,8 @@ def _database_failure(exc: Exception) -> str:
 
 # Ping the tracking database and the first storage database before anything else starts
 async def database_problems(timeout_ms: int = 8000) -> list[str]:
+    if Telegram.LOGIN_MODE:
+        return []
     from motor.motor_asyncio import AsyncIOMotorClient
 
     problems = []

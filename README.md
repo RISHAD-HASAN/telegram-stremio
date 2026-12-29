@@ -1,270 +1,95 @@
 # Telegram Stremio
 
-Telegram Stremio is a self-hosted media server that uses Telegram channels as
-storage. You forward video files to a channel, a bot indexes them, and the
-server plays them in Stremio, Nuvio, mpv or any player that opens an M3U
-playlist or a WebDAV share. Files are streamed straight from Telegram; nothing
-is downloaded to the server's disk.
+Personal Telegram-to-Stremio bridge: files you leech with your bots into your
+Telegram channels are indexed, enriched with metadata (TMDB / TVDB / AniList /
+Cinemeta), and served to Stremio/Nuvio/mpv as streamable catalogs with
+HTTP-range seeking. Large files stream in 1 MiB pieces straight from Telegram
+(mid-file seeks use 512 KiB pieces so the first frame lands faster); multi-part
+files can play as one continuous stream.
 
-The project started from
-[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio) and
-has been developed on its own since: it has its own history, an unrelated set
-of changes and its own releases. Upstream releases are applied as patches and
-version numbers follow them, so 5.3.5 here is the upstream 5.3.5 release plus
-the changes listed in [CHANGELOG.md](CHANGELOG.md) — stricter file name
-matching for anime and batch releases, a missing-episode finder, mpv season
-playback and a set of offline library tools. See
-[Credits](#credits-and-licence).
+No account, key or library is in this repository; everyone uses their own.
 
-## Why it exists
+## Run
 
-A Telegram channel can hold a large media collection, but Telegram offers no
-library view: no posters, no seasons, no "next episode". Telegram Stremio
-builds that view. It reads each file name, works out which movie or episode it
-is, fetches the metadata and serves the result through the Stremio addon
-protocol, so the collection behaves like any other streaming catalog.
+1. Python 3.11+ on Windows.
+2. `pip install -r requirements.txt` (once; into the venv `start.bat` uses).
+3. Copy `sample_config.env` to `config.env` and fill it in, or keep your existing one (bot token, API id/hash,
+   MongoDB URIs — two comma-separated, tracking DB first).
+4. Double-click `start.bat`. Existing Telegram sessions continue to work.
+   `start.bat hidden` is for Windows startup (it retries until the internet is up);
+   `stop.bat` stops the server, also when it has no window.
+   The web UI is at `http://127.0.0.1:8000/` — log in with `ADMIN_USERNAME` /
+   `ADMIN_PASSWORD` from `config.env` (default `admin` / `admin`; change it
+   under Settings → Admin Authentication).
 
-## How it works
+### Without a bot and MongoDB (login mode)
 
-1. You add the bot as an administrator to one or more channels and list those
-   channels in the settings.
-2. Every video posted there is parsed (title, season, episode, quality) and
-   matched against TMDb, TVDB, Cinemeta, Kitsu or AniList.
-3. The match is stored in MongoDB together with the Telegram message it
-   points to.
-4. A player asks the server for a catalog, a title or a stream. For a stream
-   the server fetches the file from Telegram in chunks and passes them on,
-   with seeking.
+Set only `LOGIN_MODE=true`, `API_ID` and `API_HASH` in `config.env`; a bot token
+or database is ignored. The web page then asks you to log in to Telegram with your phone
+number, and your own account scans and streams. Add the IDs of the channels and groups that
+have your files under Settings; they are scanned for new files at every start. Extra bot tokens are
+optional and only speed up streaming. The library and the login are in
+the `data` folder (`DATA_DIR` moves it): do not share that folder. Your account
+never posts messages, and duplicate protection, which deletes files from
+Telegram, is off until you turn it on in Settings.
 
-The server is a single Python process: a FastAPI web application, a Telegram
-bot (PyroFork) and a few background tasks.
+The server accepts connections from this PC only. To play from other devices,
+set `HOST=0.0.0.0` in `config.env` and set the base URL to this PC's address.
+Add-on and stream links carry a secret token: anyone who has a link can watch,
+and changing the session secret replaces every link.
 
-## Features
-
-- Stremio addon with catalogs, search, metadata, streams and subtitles, plus
-  collection files for Nuvio.
-- Web panel for the library, catalogs, settings and maintenance tools.
-- Indexing of movies, series and anime, including absolute episode numbers,
-  season packs, specials and OVAs, versioned releases (`v2`) and split files.
-- Quality-aware duplicate handling: optionally replace a file only when the
-  new one is better.
-- Subtitle files (`.srt`, `.vtt`, `.ass`, `.ssa`, `.sub`) attached to the
-  matching video.
-- M3U playlist export, a read-only WebDAV share, and `.strm` / `.nfo` export
-  for Jellyfin, Emby and Kodi.
-- `season2mpv.py`, which plays a whole season or a movie in mpv from the
-  command line.
-- Optional extras: more bot tokens for parallel streaming, a Telegram user
-  session, an HTTP or MediaFlow proxy, Cloudflare Worker streaming.
-- Bot commands for scanning a message range, cleaning dead links and finding
-  missing episodes.
-
-## Requirements
-
-- Python 3.11, 3.12 or 3.13. Python 3.14 is not supported yet because a
-  pinned dependency has no prebuilt package for it.
-- MongoDB, either a local server or MongoDB Atlas. Two connection URIs are
-  configured, one for tracking and one for the library; both may point at
-  the same server.
-- A Telegram account, `API_ID` and `API_HASH` from
-  [my.telegram.org](https://my.telegram.org), and a bot token from
-  [@BotFather](https://t.me/BotFather).
-- Linux, macOS or Windows. Docker is supported as an alternative to a local
-  Python installation.
-- Optional: [mpv](https://mpv.io) for `season2mpv.py`, git for self-updates.
-
-## Installation
-
-```bash
-git clone https://github.com/RISHAD-HASAN/telegram-stremio.git
-cd telegram-stremio
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp sample_config.env config.env  # Windows: copy sample_config.env config.env
-```
-
-On Windows you can instead double-click `install.bat` and then `start.bat`.
-With Docker, create `config.env` as below and run `docker compose up -d --build`.
-
-[docs/installation.md](docs/installation.md) covers each route in detail,
-including MongoDB, Docker, hosting platforms and updating.
-
-## Initial configuration
-
-Open `config.env` and fill in the required block:
-
-```ini
-API_ID="1234567"
-API_HASH="your_api_hash"
-BOT_TOKEN="1234567890:your_bot_token"
-DATABASE="mongodb://localhost:27017/tracking,mongodb://localhost:27017/storage1"
-OWNER_ID="123456789"
-```
-
-`DATABASE` takes two URIs separated by a comma: the tracking database first,
-then a storage database. `OWNER_ID` is your numeric Telegram user ID; the
-maintenance commands of the bot answer only the owner.
-
-If something is missing, the server says what and stops:
-
-```text
-[ERROR] - The configuration is incomplete:
-  - BOT_TOKEN is missing. Create a bot with @BotFather and paste its token.
-```
-
-## Starting and first use
-
-```bash
-python -m Backend
-```
-
-Run the command from the repository root. Then:
-
-1. Open `http://localhost:8000` and sign in. The default login is `admin` /
-   `admin`; change it under **Settings → Admin Authentication** straight away.
-2. Create a private channel, add the bot as an administrator with permission
-   to post, edit and delete messages, and add the channel ID under
-   **Settings** (AUTH_CHANNELS).
-3. Forward or upload a video to the channel. It appears in the dashboard once
-   it is indexed.
-4. Send `/start` to the bot. It replies with your addon link; open it in
-   Stremio and choose Install.
-
-Files that were in the channel before the bot joined can be indexed with the
-Channel Scanner on the Tools page or with `/scan_files`.
-
-## Configuration options
-
-`config.env` holds what the server needs before it can reach the database.
-Everything else is a runtime setting, edited on the Settings page and stored
-in MongoDB.
-
-| Setting | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `API_ID`, `API_HASH` | yes | | Telegram API credentials |
-| `BOT_TOKEN` | yes | | Token of the main bot |
-| `DATABASE` | yes | | Tracking URI, then one or more storage URIs |
-| `OWNER_ID` | recommended | | Telegram user ID allowed to use the bot commands |
-| `PORT` | no | `8000` | Port of the web server |
-| `TIMEZONE` | no | `Asia/Kolkata` | Time zone of log lines and bot messages |
-
-The remaining keys in `sample_config.env` (`BASE_URL`, `ADMIN_USERNAME`,
-`ADMIN_PASSWORD`, `AUTH_CHANNEL`, `TMDB_API` and others) are first-start
-values: they are copied into the database once, and the Settings page is
-authoritative afterwards. [docs/configuration.md](docs/configuration.md) lists
-all of them.
-
-### A server for one person
-
-This is a private server: one owner, one Telegram channel, one add-on link.
-There are no access tokens, plans, subscriptions or content requests, and no
-per-user settings. What used to be shared installations is gone from the code
-and the panel.
-
-- The add-on link is `https://your-host/stremio/me/manifest.json`. The bot
-  sends it to you on `/start`, and the Tools page shows it ready to copy into
-  Nuvio or Stremio.
-- `/stremio/me/...`, `/dl/me/...`, `/sub/me/...` and `/webdav/me/...` all serve
-  you, with no expiry and no data limits. Older links that carry a token keep
-  working: any token segment is treated as you.
-- **Nuvio keeps working**: the collections
-  (`/stremio/me/nuvio-collection.json` and the section variants) are served
-  with no token in them.
-- The panel is still behind its login, and the bot answers only you.
-
-**Anyone who can reach the port can watch**, so keep the server on your own
-network, or put it behind a VPN or a reverse proxy that asks for a login.
-
-## Usage examples
-
-Name files so the title and episode can be read from them:
-
-```text
-The Long Road (2019) 1080p BluRay.mkv            movie
-Harbor Lights S02E03 720p WEB-DL.mkv             episode
-[Group] Harbor Lights - 27 [1080p].mkv           anime, absolute episode number
-Harbor Lights S00E01 1080p.mkv                   special
-```
-
-Index an older part of a channel, by message IDs:
-
-```text
-/scan_files 100-250
-```
-
-List the episodes missing from the indexed shows:
-
-```text
-/missing
-```
-
-Play a season in mpv:
-
-```bash
-python season2mpv.py "Harbor Lights" --season 2
-```
-
-The edit page of a title in Media Management has buttons that download an M3U
-playlist of the movie, a season or one episode.
-
-[docs/usage.md](docs/usage.md) explains file naming, the channel roles, every
-bot command and the players.
-
-## Troubleshooting
-
-| Symptom | Likely cause |
-| --- | --- |
-| `The configuration is incomplete` | A required value in `config.env` is empty |
-| `MongoDB is not available` | MongoDB is not running, or `DATABASE` is wrong |
-| `Missing Python packages` | `pip install -r requirements.txt` was not run in this environment |
-| The bot does not answer `/start` | `OWNER_ID` is not your user ID |
-| A file is not indexed | The channel is not listed in Settings, or the file name has no readable title |
-| Streams do not start outside your network | `BASE_URL` still points at `127.0.0.1` |
-
-[docs/troubleshooting.md](docs/troubleshooting.md) has the longer list.
-
-## Documentation
-
-- [Installation](docs/installation.md)
-- [Configuration](docs/configuration.md)
-- [Usage](docs/usage.md)
-- [Library tools](docs/library-tools.md)
-- [Troubleshooting](docs/troubleshooting.md)
-- [Architecture](docs/architecture.md)
-- [Maintenance and releases](docs/maintenance.md)
-- [Contributing](CONTRIBUTING.md), [Security](SECURITY.md), [Changelog](CHANGELOG.md)
+The bot commands are `/start` (addon link) and `/tidy` (count dead streams; remove them on the Tools page).
+New files arriving in your channels are indexed automatically; edits and
+deletions in Telegram are handled too.
 
 ## Tests
 
-```bash
-pip install -r requirements-dev.txt
-python -m pytest                 # ~30 s; no MongoDB, no Telegram, no internet
-ruff check .                     # the lint step of CI
-```
+`pip install pytest mongomock_motor`, then `python -m pytest tests`.
 
-The suite covers file name parsing and matching, episode resolution, the
-Stremio and WebDAV routes, the access checks and the library tools. Coverage is
-around a third of the code; `python -m pytest --cov=Backend` prints which
-modules are untested. Every push and pull request runs the suite on Python
-3.11, 3.12 and 3.13 together with an advisory scan of the pinned
-dependencies.
+## Removed during cleanup (2026-12-26)
 
-## Contributing
+- The **Admin** nav option/page (`/admin/dashboard`) only. The rest of the
+  web UI is kept: login, Home dashboard, Media, Tools, Settings, backup,
+  themes/PWA. (An earlier build removed the whole panel by mistake; this is
+  corrected.)
+- Custom catalogs, anime Franchises, Global Search across chats, Nyaa batch
+  resolver, targeted range scan, gap reconciliation (`/missing`), consolidate
+  tool, new-content announcements.
+- Automated Sync & Virtual Library: AniList/Jellyfin/Emby sync, NFO export,
+  WebDAV filesystem, Cloudflare Worker streaming mode, HTTP/MediaFlow proxy
+  URL rewriting.
+- Version checker, keep-alive pinger, self-updater (`update.py`), broken
+  `install.bat` (use `pip install -r requirements.txt`).
+- Dead multi-user records code. (Jinja2 + python-multipart are required again
+  for the web UI login/forms; aiohttp is only a transitive dependency now.)
+- Individual "(Part 1/2)" stream entries for split files — only the
+  "(Continuous)" stream is listed now (byte-split parts play as one joined
+  file everywhere; standalone-header parts play via mpv EDL).
 
-Bug reports, file name samples from real batches and pull requests are
-welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists a few places to start and the
-rules that keep indexing behaviour predictable; [docs/maintenance.md](docs/maintenance.md)
-lists the recurring jobs for a maintainer.
+Built-in Stremio catalogs (latest/top/search per media type), metadata,
+streaming, EDL continuous playback, subtitles and thumbnails are unchanged.
 
-## Credits and licence
+## Offline tools (`tools/`)
 
-Telegram Stremio started from
-[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio) and
-its contributors, whose design and code the first version came from. Some
-optional features rely on services run by that project;
-[docs/configuration.md](docs/configuration.md#external-services) lists them.
+`indexer.py` (offline library indexer), `diagnose_library.py`,
+`repair_library.py`, `audit_filename_report.py`, `explain.py` — run them from
+inside the `tools/` folder. Root helpers: `dump_tg_filenames.py`,
+`season2mpv.py` (mpv playlist generator).
 
-Licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
+## Notes
 
-Use the software only with content you have the right to store and stream.
+- Original project backed up separately (`tg-stremio-original-backup.zip`)
+  before this cleanup; Telegram session files were not copied into this
+  cleaned tree — use your existing sessions/config as-is.
+
+- Terminal output is the short version (`HH:MM:SS  LEVEL  message`,
+  coloured on a real console). Per-file metadata detail during scans
+  and per-request lines are hidden from the terminal but still written
+  in full to `log.txt`. Set `NO_COLOR=1` to turn terminal colours off,
+  or `CONSOLE_LOG_LEVEL=WARNING` in `config.env` to show only
+  warnings/errors in the terminal.
+
+## License and credits
+
+GPL-3.0, see `LICENSE`. The server started from
+[weebzone/Telegram-Stremio](https://github.com/weebzone/Telegram-Stremio). This project is not affiliated with it, or with Telegram.

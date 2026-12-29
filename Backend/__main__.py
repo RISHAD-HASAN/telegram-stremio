@@ -1,22 +1,25 @@
 import asyncio
 import logging
 import secrets
+import signal
 import sys
+import threading
 from traceback import format_exc
 
 from pyrogram import idle
-from starlette.middleware.sessions import SessionMiddleware
 
+import Backend
 from Backend import __version__, db
 from Backend.config import Telegram, config_problems, database_problems
-from Backend.fastapi import server
+from Backend.fastapi import open_port, server
 from Backend.fastapi.main import app
-from Backend.helper.link_checker import DeadLinkChecker
+from starlette.middleware.sessions import SessionMiddleware
 from Backend.helper.passwords import verify_password
-from Backend.helper.pinger import ping
+from Backend.helper.link_checker import DeadLinkChecker
 from Backend.helper.pyro import restart_notification, setup_bot_commands
 from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan_manager
-from Backend.helper.session_auth import get_active_session_string
+from Backend.pyrofork.plugins.receiver import resume_pending
+from Backend.helper.session_auth import get_active_session_string, start_stored_login
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
 import Backend.pyrofork.bot as botmod
@@ -42,12 +45,49 @@ def _asyncio_exception_handler(loop, context):
 
 loop.set_exception_handler(_asyncio_exception_handler)
 
-# The web server's task, kept so that shutdown can wait for it
+# The web server's port and its task, kept so that shutdown can wait for it
+server_socket = None
 server_task = None
 
 # Longest wait for the web server, and for one Telegram client, at shutdown
 SERVER_STOP_SECONDS = 8
 CLIENT_STOP_SECONDS = 15
+
+
+# The main bot, the Userbot and the extra bots
+async def _start_bots():
+    await StreamBot.start()
+    StreamBot.username = StreamBot.me.username
+    LOGGER.info(f"Bot Client : [@{StreamBot.username}]")
+    await asyncio.sleep(1.2)
+
+    if botmod.Userbot is None:
+        stored_session = await get_active_session_string()
+        if stored_session:
+            botmod.build_userbot(stored_session)
+            LOGGER.info("Loaded Userbot session from encrypted storage.")
+
+    if botmod.Userbot is not None:
+        await botmod.Userbot.start()
+        botmod.Userbot.username = botmod.Userbot.me.username
+        LOGGER.info(f"Userbot Client : [@{botmod.Userbot.username}]")
+    else:
+        LOGGER.info("Userbot not configured — running with StreamBot only.")
+    await asyncio.sleep(1.2)
+
+    LOGGER.info("Initializing Multi Clients...")
+    await initialize_clients()
+    from Backend.fastapi.routes.stream_routes import warm_streamers
+    warm_streamers()
+    await asyncio.sleep(2)
+
+    _cmd_bots = []
+    for _c in [StreamBot, *botmod.multi_clients.values()]:
+        if _c is not None and all(_c is not x for x in _cmd_bots):
+            _cmd_bots.append(_c)
+    for _c in _cmd_bots:
+        await setup_bot_commands(_c)
+    await asyncio.sleep(2)
 
 
 # Boot every subsystem then idle the bot
@@ -74,47 +114,22 @@ async def start_services():
         await db.reload_extra_databases(SettingsManager.current().extra_databases)
         await asyncio.sleep(0.5)
 
-        await StreamBot.start()
-        StreamBot.username = StreamBot.me.username
-        LOGGER.info(f"Bot Client : [@{StreamBot.username}]")
-        await asyncio.sleep(1.2)
-
-        if botmod.Userbot is None:
-            stored_session = await get_active_session_string()
-            if stored_session:
-                botmod.build_userbot(stored_session)
-                LOGGER.info("Loaded Userbot session from encrypted storage.")
-
-        if botmod.Userbot is not None:
-            await botmod.Userbot.start()
-            botmod.Userbot.username = botmod.Userbot.me.username
-            LOGGER.info(f"Userbot Client : [@{botmod.Userbot.username}]")
-        else:
-            LOGGER.info("Userbot not configured — running with StreamBot only.")
-        await asyncio.sleep(1.2)
-
-        LOGGER.info("Initializing Multi Clients...")
-        await initialize_clients()
-        from Backend.fastapi.routes.stream_routes import warm_streamers
-        warm_streamers()
-        await asyncio.sleep(2)
-
-        await setup_bot_commands(StreamBot)
-        await asyncio.sleep(2)
+        await (start_stored_login() if Telegram.LOGIN_MODE else _start_bots())
 
         LOGGER.info('Initializing Telegram Stremio Web Server...')
         await restart_notification()
-        server_task = loop.create_task(server.serve())
-        loop.create_task(ping())
+        server_task = loop.create_task(server.serve(sockets=[server_socket]))
 
         link_checker_task = DeadLinkChecker(db, app, check_interval_hours=24)
         loop.create_task(link_checker_task.start())
+        loop.create_task(resume_pending([StreamBot, *botmod.multi_clients.values()]))
 
 
         LOGGER.info("Telegram Stremio Started Successfully!")
         await idle()
     except Exception:
         LOGGER.error("Error during startup:\n" + format_exc())
+        sys.exit(1)  # start.bat tries again on this when it runs hidden
 
 
 # Every Telegram client that is connected, each one once
@@ -159,15 +174,32 @@ async def stop_services():
         LOGGER.error("Error during shutdown:\n" + format_exc())
 
 
+# The Nuvio app holds this program's input open; it closes when the app ends, even after a crash
+def _stop_with_app() -> None:
+    while sys.stdin.buffer.read(1):
+        pass
+    signal.raise_signal(signal.SIGINT)
+
+
 if __name__ == '__main__':
+    if Telegram.APP_KEY:
+        threading.Thread(target=_stop_with_app, daemon=True).start()
     problems = config_problems()
     if problems:
         LOGGER.error("The configuration is incomplete:\n" + "\n".join(f"  - {p}" for p in problems))
         LOGGER.error("Copy sample_config.env to config.env, fill in the values and start again.")
         logging.shutdown()
         sys.exit(1)
-    if not Telegram.OWNER_ID:
+    if not Telegram.OWNER_ID and not Telegram.LOGIN_MODE:
         LOGGER.warning("OWNER_ID is not set: the bot's owner commands will not answer anyone.")
+
+    # Before Telegram starts, so that a second copy never signs the bots in again
+    try:
+        server_socket = open_port()
+    except OSError as e:
+        LOGGER.error(f"Cannot use port {Telegram.PORT}. The server is probably already running. ({e})")
+        logging.shutdown()
+        sys.exit(0)
 
     problems = loop.run_until_complete(database_problems())
     if problems:
@@ -186,3 +218,5 @@ if __name__ == '__main__':
         loop.run_until_complete(stop_services())
         loop.stop()
         logging.shutdown()
+    if Backend.RESTART_REQUESTED:
+        sys.exit(42)  # start.bat starts the app again on this code

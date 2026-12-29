@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Settings — TG Stremio{% endblock %}
+{% block meta_description %}Configure bots, channels, metadata providers and security for Telegram Stremio.{% endblock %}
 
 {% block content %}
 
@@ -9,7 +10,7 @@
 .bk-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 @media (max-width: 520px) { .bk-actions { grid-template-columns: 1fr; } }
 .bk-btn { display: flex; align-items: center; gap: 0.85rem; padding: 0.9rem 1.1rem; border-radius: var(--radius-sm); cursor: pointer;
-          text-decoration: none; text-align: left; transition: all .15s;
+          text-decoration: none; text-align: left; white-space: normal; transition: transform .15s var(--ease), border-color .15s var(--ease);
           border: 1px solid var(--border); background: var(--bg); }
 .bk-btn:hover { transform: translateY(-1px); border-color: var(--primary); }
 .bk-btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
@@ -54,7 +55,7 @@
 @media (max-width: 640px) { .settings-card { padding: 1.1rem 1rem; } }
 
 /* ── Inputs ──────────────────────────────────────────────────────────────── */
-.s-input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: var(--radius-sm); padding: .65rem 1rem; font-size: .9rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+.s-input { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: var(--radius-sm); padding: .65rem 1rem; font-size: .9rem; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
 .s-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
 .s-label { display: block; font-size: .72rem; font-weight: 500; color: var(--text-sec); text-transform: uppercase; letter-spacing: .1em; margin-bottom: .45rem; }
 
@@ -84,7 +85,7 @@
     padding: 0.4rem 0.6rem; border-radius: 0.6rem;
     border: 1px solid var(--border); background: transparent;
     font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
-    letter-spacing: 0.03em; color: var(--text-sec); transition: all 0.15s;
+    letter-spacing: 0.03em; color: var(--text-sec); transition: background-color .15s ease, border-color .15s ease, color .15s ease;
 }
 .anime-check input { width: 0.95rem; height: 0.95rem; accent-color: var(--primary); cursor: pointer; margin: 0; }
 .anime-check:hover { border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
@@ -106,7 +107,7 @@
     border: 1px solid var(--border); border-radius: 0.9rem;
     padding: 0.75rem 0.9rem;
 }
-.stat-box .v { font-size: 1.3rem; font-weight: 600; }
+.stat-box .v { font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums slashed-zero; }
 .stat-box .l { font-size: .8rem; color: var(--text-sec); }
 .hint { font-size: 0.78rem; color: var(--text-sec); }
 </style>
@@ -137,7 +138,7 @@
                 <i class="fa-solid fa-rotate"></i> Refresh
             </button>
         </div>
-        <div class="stat-grid" id="stats-grid">
+        <div class="stat-grid" id="stats-grid" style="min-height:8.5rem">
             <div class="hint" style="grid-column:1/-1"><i class="fa-solid fa-spinner fa-spin"></i> Loading stats…</div>
         </div>
 
@@ -164,12 +165,13 @@
             line-height:1.5;color:var(--text);max-height:340px;overflow:auto;white-space:pre-wrap;
             word-break:break-word;margin:0">Loading logs…</pre>
 
+        <div {{ 'hidden' if login_mode }}>
         <hr class="divider">
 
         <!-- Restart -->
         <label class="s-label">Restart App</label>
         <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Pulls the latest code from the upstream repo/branch above and restarts the server.
+            Restarts the server. This works when the app was started with start.bat.
             The web app becomes unreachable for a few seconds — this page will reconnect
             automatically once it's back online.
         </p>
@@ -178,6 +180,7 @@
             <i class="fa-solid fa-power-off"></i>
             <span>Restart Now</span>
         </button>
+        </div>
     </div>
 
     <!-- ── General ─────────────────────────────────────────────────────── -->
@@ -233,7 +236,7 @@
     </div>
 
     <!-- ── Authentication ──────────────────────────────────────────────── -->
-    <div class="settings-card">
+    <div class="settings-card" {{ 'hidden' if login_mode }}>
         <h2><i class="fa-solid fa-shield-halved"></i> Admin Authentication</h2>
         <div class="grid-2">
             <div>
@@ -331,66 +334,13 @@
                     value="{{ settings.tvdb_api }}" autocomplete="off"
                     placeholder="TheTVDB v4 API key (series priority)" spellcheck="false">
             </div>
-            <div>
+            <div {{ 'hidden' if login_mode }}>
                 <label class="s-label" for="base_url">Base URL</label>
                 <input type="url" id="base_url" class="s-input"
                     value="{{ settings.base_url }}"
                     placeholder="https://your-domain.com">
             </div>
         </div>
-        <hr class="divider">
-        <div class="grid-2">
-            <div>
-                <label class="s-label" for="upstream_repo">Upstream Repo</label>
-                <input type="text" id="upstream_repo" class="s-input"
-                    value="{{ settings.upstream_repo }}"
-                    placeholder="https://github.com/user/repo">
-            </div>
-            <div>
-                <label class="s-label" for="upstream_branch">Upstream Branch</label>
-                <input type="text" id="upstream_branch" class="s-input"
-                    value="{{ settings.upstream_branch }}"
-                    placeholder="master">
-            </div>
-        </div>
-    </div>
-
-    <!-- ── Automated Sync (AniList & Jellyfin) ────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-bolt"></i> Automated Sync (AniList &amp; Jellyfin)</h2>
-        <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
-            Automatically enrich anime with AniList metadata (scores, native titles, studios) and export virtual <code>.strm</code> &amp; <code>.nfo</code> files to Jellyfin/Emby whenever new content is scanned or indexed.
-        </p>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="anilist_auto_sync"
-                {% if settings.anilist_auto_sync %}checked{% endif %}>
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Automatic AniList Sync</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Automatically match and enrich all anime series and movies with AniList ratings, romaji titles, studio tags, and air status.
-                </span>
-            </span>
-        </label>
-
-        <label class="toggle-wrap" style="margin-bottom:0.75rem">
-            <input type="checkbox" class="toggle-input" id="jellyfin_auto_sync"
-                {% if settings.jellyfin_auto_sync %}checked{% endif %}>
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Automatic Jellyfin / Emby Library Sync</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Automatically write virtual <code>.strm</code> streaming files and <code>.nfo</code> metadata to your disk when new movies or episodes are added.
-                </span>
-            </span>
-        </label>
-
-        <div style="margin-top:1rem">
-            <label class="s-label" for="jellyfin_sync_dir">Jellyfin Destination Directory</label>
-            <input type="text" id="jellyfin_sync_dir" class="s-input"
-                value="{{ settings.jellyfin_sync_dir }}"
-                placeholder="./jellyfin_library or C:\JellyfinLibrary">
         </div>
     </div>
 
@@ -558,7 +508,7 @@
             <label class="s-label" for="formatter_sample">Preview filename</label>
             <input type="text" id="formatter_sample" class="s-input" spellcheck="false" oninput="schedulePreview()"
                 value="Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC.TrueHD.Atmos.7.1.ITA.ENG-GROUP.mkv">
-            <div style="display:flex;gap:0.9rem;margin-top:0.75rem;padding:0.9rem;border-radius:0.8rem;border:1px solid var(--border);background:#0f0f14;color:#e5e5e5;font-size:0.8rem">
+            <div style="display:flex;gap:0.9rem;margin-top:0.75rem;padding:0.9rem;border-radius:0.8rem;border:1px solid var(--border);background:var(--card-high);color:var(--text);font-size:0.8rem">
                 <div id="formatter-preview-name" style="white-space:pre-wrap;font-weight: 600;min-width:6.5rem;max-width:40%"></div>
                 <div id="formatter-preview-desc" style="white-space:pre-wrap;min-width:0;overflow-wrap:anywhere"></div>
             </div>
@@ -594,11 +544,16 @@
     </div>
 
 <!-- ── Telegram User Session ──────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-user-lock"></i> Telegram User Session</h2>
+<div class="settings-card" id="telegram-login">
+    <h2><i class="fa-solid fa-user-lock"></i> {{ 'Telegram Login' if login_mode else 'Telegram User Session' }}</h2>
     <p class="bk-desc">
+        {% if login_mode %}
+        Log in with your phone number to use the files in your Telegram chats. The login
+        stays in this app's data folder: anyone who can open that folder can use it.
+        {% else %}
         Log in with your phone number to generate the User Session automatically — no manual
         session string needed. It's encrypted and stored securely, and powers Global Search.
+        {% endif %}
     </p>
 
     <div id="sess-loading" style="color:var(--text-sec);font-size:0.85rem">
@@ -678,13 +633,13 @@
 @media (max-width:520px){ .sess-grid { grid-template-columns:1fr; } }
 .sess-grid > div { padding:0.7rem 0.9rem; border-radius:0.8rem; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,var(--bg)); }
 .sess-k { display:block; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--text-sec); font-weight: 600; }
-.sess-v { display:block; font-weight: 600; margin-top:0.2rem; word-break:break-all; }
-.sess-pill { font-size:0.62rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.05em; padding:0.15rem 0.55rem; border-radius:9999px; }
+.sess-v { display:block; font-weight: 600; margin-top:0.2rem; word-break:break-all; font-variant-numeric: tabular-nums slashed-zero; }
+.sess-pill { font-size:0.68rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.05em; padding:0.15rem 0.55rem; border-radius:9999px; }
 .sess-pill.on { background:color-mix(in srgb, var(--ok) 13%, transparent); color:var(--ok); }
 .sess-pill.off { background:color-mix(in srgb, var(--warn) 13%, transparent); color:var(--warn); }
-.sess-btn { display:inline-flex; align-items:center; gap:0.5rem; padding:0.6rem 1.1rem; border-radius:9999px; font-weight: 600; font-size:0.82rem; cursor:pointer; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,var(--bg)); color:var(--text); transition:all .15s; }
+.sess-btn { display:inline-flex; align-items:center; gap:0.5rem; padding:0.6rem 1.1rem; border-radius:9999px; font-weight: 600; font-size:0.82rem; cursor:pointer; border:1px solid var(--border); background:color-mix(in srgb,var(--card) 92%,var(--bg)); color:var(--text); white-space: nowrap; transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
 .sess-btn:hover { border-color:var(--primary); }
-.sess-btn.primary { background:var(--primary); color:#fff; border-color:transparent; }
+.sess-btn.primary { background:var(--primary); color:var(--on-primary); border-color:transparent; }
 .sess-btn.warn { color:var(--warn); }
 .sess-btn.danger { color:var(--danger); }
 </style>
@@ -806,136 +761,8 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
 </script>
 
 
-<!-- ── Global Search (Userbot) ────────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-globe"></i> Global Search</h2>
-
-    <label class="toggle-wrap" style="{% if not userbot_configured %}opacity:0.5{% endif %}">
-        <input type="checkbox" class="toggle-input" id="global_search"
-            {% if settings.global_search %}checked{% endif %}
-            {% if not userbot_configured %}disabled{% endif %}
-            onchange="toggleGlobalSearchFields()">
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Enable Global Search</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Search media <strong>only in the channels listed below</strong>.
-                Results are tagged <strong>GLOBAL</strong> in the stream list
-                for items not in your local catalog.
-            </span>
-        </span>
-    </label>
-
-    {% if not userbot_configured %}
-    <p style="color:var(--text-sec);font-size:0.8rem;margin-top:0.75rem">
-        <i class="fa-solid fa-circle-info"></i>
-        Connect your <strong>Telegram User Session</strong> above to unlock Global Search.
-    </p>
-    {% endif %}
-
-    <div id="global-search-fields"
-         style="{% if not settings.global_search %}display:none{% endif %}">
-
-        <hr class="divider">
-
-        <div id="global-search-channels-wrap"
-             style="{% if not userbot_configured %}opacity:0.5;pointer-events:none{% endif %}">
-
-            <label class="s-label">
-                GLOBAL SEARCH CHANNELS
-                <span style="font-weight:400;text-transform:none;letter-spacing:0">
-                    — optional. If set, search is restricted to these channels. If empty, searches all channels globally (faster).
-                </span>
-            </label>
-
-            <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-                <i class="fa-solid fa-circle-info"
-                   style="color:var(--info,var(--info))"></i>
-                Leave empty to search globally across all channels the account can see.
-                Otherwise enter channel IDs in <code>-100xxxxxxxxxx</code> format only.
-            </p>
-
-            <div class="multi-list-items" id="global_search_channels_items">
-                {% for ch in settings.global_search_channels %}
-                {% set t = (settings.channel_titles or {}).get(ch|string, ch|string) %}
-                <div class="multi-item">
-                    <span class="channel-chip" data-list="global_search_channels" data-id="{{ ch }}" title="{{ ch }}">{{ t }}</span>
-                    <button class="remove-btn"
-                            onclick="removeItem(this)"
-                            title="Remove">
-                        <i class="fa-solid fa-xmark"></i>
-                    </button>
-                </div>
-                {% endfor %}
-            </div>
-
-            <div class="add-row">
-                <input type="text"
-                       id="global_search_channels_new"
-                       class="s-input"
-                       placeholder="-100xxxxxxxxxx (channels only)"
-                       onkeydown="if(event.key==='Enter'){event.preventDefault();addItem('global_search_channels')}">
-
-                <button class="add-btn"
-                        onclick="addItem('global_search_channels')">
-                    + Add Channel
-                </button>
-            </div>
-
-        </div>
-    </div>
-</div>
-
-
-
-
-<!-- ── New Content Announcements ──────────────────────────────────── -->
-<div class="settings-card">
-    <h2><i class="fa-solid fa-bullhorn"></i> New Content Announcements</h2>
-
-    <label class="toggle-wrap">
-        <input type="checkbox" class="toggle-input" id="announce_new_content"
-            {% if settings.announce_new_content %}checked{% endif %}
-            onchange="toggleAnnouncementFields()">
-        <span class="toggle-track"></span>
-        <span class="toggle-label">
-            <strong>Announce New Titles</strong>
-            <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                Auto-post a poster card to a Telegram channel the first time a
-                new movie or series is added. Each title is announced only once.
-            </span>
-        </span>
-    </label>
-
-    <div id="announcement-fields"
-         style="{% if not settings.announce_new_content %}display:none{% endif %}">
-        <hr class="divider">
-        <label class="s-label" for="announcement_channel">ANNOUNCEMENT CHANNEL</label>
-        <p style="font-size:0.78rem;color:var(--text-sec);margin-bottom:0.75rem">
-            <i class="fa-solid fa-circle-info"></i>
-            Channel ID only in <code>-100xxxxxxxxxx</code> format (channels only).
-            The bot must be an <strong>admin</strong> in that channel.
-        </p>
-        <div class="multi-item" style="margin-top:0.25rem">
-            {% set ac_t = (settings.channel_titles or {}).get(settings.announcement_channel|string, settings.announcement_channel) %}
-            <input type="text" id="announcement_channel" class="s-input"
-                value="{{ ac_t if settings.announcement_channel else '' }}"
-                data-id="{{ settings.announcement_channel }}"
-                {% if settings.announcement_channel %}readonly{% endif %}
-                placeholder="-100xxxxxxxxxx (channels only)"
-                oninput="if(!this.readOnly){this.dataset.id='';}">
-            <button type="button" class="remove-btn" id="announcement_channel_clear"
-                style="{% if not settings.announcement_channel %}display:none{% endif %}"
-                onclick="clearSingleChannel('announcement_channel')" title="Remove">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        </div>
-    </div>
-</div>
-
-
     <!-- ── Skip Channel (metadata failures) ────────────────────────────── -->
-    <div class="settings-card">
+    <div class="settings-card" {{ 'hidden' if login_mode }}>
         <h2><i class="fa-solid fa-inbox"></i> Skip Channel</h2>
         <label class="s-label" for="skip_channel">SKIP CHANNEL
             <span style="font-weight:400;text-transform:none;letter-spacing:0">
@@ -972,152 +799,8 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
         </label>
     </div>
 
-    <!-- ── Proxy ───────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-network-wired"></i> Proxy Settings</h2>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="http_proxy_url">HTTP Proxy URL</label>
-            <input type="url" id="http_proxy_url" class="s-input"
-                value="{{ settings.http_proxy_url }}"
-                placeholder="http://user:pass@host:port or leave empty"
-                oninput="toggleMediaflowFields()">
-        </div>
-
-        <div id="mediaflow-wrap" style="{% if not settings.http_proxy_url %}display:none{% endif %}">
-            <label class="toggle-wrap" style="margin-bottom:1rem">
-                <input type="checkbox" class="toggle-input" id="mediaflow_proxy"
-                    {% if settings.mediaflow_proxy %}checked{% endif %}
-                    onchange="toggleMediaflowFields()">
-                <span class="toggle-track"></span>
-                <span class="toggle-label">
-                    <strong>MediaFlow Proxy</strong>
-                    <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                        Wrap streams as <code>/proxy/stream?d=&lt;url&gt;&amp;api_password=&lt;pass&gt;</code>
-                    </span>
-                </span>
-            </label>
-            <div id="mediaflow-password-wrap"
-                 style="margin-bottom:1rem;{% if not settings.mediaflow_proxy %}display:none{% endif %}">
-                <label class="s-label" for="mediaflow_password">MediaFlow API Password</label>
-                <div style="position:relative">
-                    <input type="password" id="mediaflow_password" class="s-input"
-                        value="{{ settings.mediaflow_password }}"
-                        placeholder="api_password" style="padding-right:2.5rem"
-                        autocomplete="off" spellcheck="false">
-                    <button type="button" onclick="toggleMfPwdVisibility()"
-                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                               background:none;border:none;color:var(--text-sec);cursor:pointer">
-                        <i class="fa-solid fa-eye" id="mf-eye-icon"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
-
-        <label class="toggle-wrap">
-            <input type="checkbox" class="toggle-input" id="show_proxy_and_non_proxy_both"
-                {% if settings.show_proxy_and_non_proxy_both %}checked{% endif %}>
-            <span class="toggle-track"></span>
-            <span class="toggle-label">
-                <strong>Show Proxy &amp; Non-Proxy Streams</strong>
-                <span style="color:var(--text-sec);font-size:0.8rem;display:block">
-                    Expose both proxied and direct stream links in Stremio
-                </span>
-            </span>
-        </label>
-    </div>
-
-
-    <!-- ── Cloudflare Streaming ────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-brands fa-cloudflare"></i> Cloudflare Streaming</h2>
-        <p style="font-size:0.8rem;color:var(--text-sec);margin:-0.25rem 0 1rem">
-            Stream video from a Cloudflare streaming Worker instead of this server. Catalogs, tokens and
-            limits stay here; the Worker reports each token's usage back. Enter the URL and secret you were given.
-            The Worker service behind the button below is run by the upstream project, not by this server.
-        </p>
-        <a href="https://proxy.weebzonex.workers.dev" target="_blank" rel="noopener" class="add-btn" style="display:inline-flex;align-items:center;gap:.5rem;margin-bottom:1rem;text-decoration:none">
-            <i class="fa-solid fa-bolt"></i> Get Cloudflare streaming
-        </a>
-        <p style="font-size:0.75rem;color:var(--text-sec);margin:-0.5rem 0 1rem">
-            Recommended on free hosts (Koyeb, Render, orkestr): video then streams fast from Cloudflare instead of a slow, sleeping free server.
-            After buying, you get the Worker URL and secret on Telegram.
-        </p>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="cf_stream_url">Worker URL</label>
-            <input type="url" id="cf_stream_url" class="s-input"
-                value="{{ settings.cf_stream_url }}"
-                placeholder="https://telestream.your-name.workers.dev">
-        </div>
-        <div style="margin-bottom:1rem">
-            <label class="s-label" for="cf_stream_secret">Shared Secret</label>
-            <input type="password" id="cf_stream_secret" class="s-input"
-                value="{{ settings.cf_stream_secret }}"
-                placeholder="The secret that came with your Worker URL"
-                autocomplete="off" spellcheck="false">
-        </div>
-        <div style="display:flex;align-items:center;gap:.75rem;margin-bottom:.35rem;flex-wrap:wrap">
-            <button type="button" id="cf-test-btn" class="add-btn" style="display:inline-flex;align-items:center;gap:.5rem;cursor:pointer" onclick="testCfWorker()">
-                <i class="fa-solid fa-satellite-dish"></i> Test connection
-            </button>
-            <span id="cf-test-result" role="status" style="font-size:.8rem"></span>
-        </div>
-        <p style="font-size:0.75rem;color:var(--text-sec);margin:0 0 1rem">
-            Sends one signed request to the Worker with the URL and secret typed above. It shows whether the Worker
-            answers and accepts the secret. Nothing is saved.
-        </p>
-        <div>
-            <label class="s-label" for="cf_stream_mode">Stremio Links</label>
-            <select id="cf_stream_mode" class="s-input">
-                <option value="off" {% if settings.cf_stream_mode == 'off' %}selected{% endif %}>Off (stream from this server)</option>
-                <option value="both" {% if settings.cf_stream_mode == 'both' %}selected{% endif %}>Both (Cloudflare + direct)</option>
-                <option value="cloudflare" {% if settings.cf_stream_mode == 'cloudflare' %}selected{% endif %}>Cloudflare only</option>
-            </select>
-        </div>
-    </div>
-
-    
-    <!-- ── WebDAV ──────────────────────────────────────────────────────── -->
-    <div class="settings-card">
-        <h2><i class="fa-solid fa-hard-drive"></i> WebDAV</h2>
-        <p style="font-size:0.82rem;color:var(--text-sec);margin-bottom:1rem">
-            Expose your library as a virtual filesystem.
-            URL: <code id="webdav-url-hint">/webdav/&lt;API_TOKEN&gt;/</code>
-            Use any valid Stremio API token in the path. Optional Basic auth below.
-        </p>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4" style="margin-bottom:1rem">
-            <div>
-                <label class="s-label" for="webdav_user">WebDAV Username</label>
-                <input type="text" id="webdav_user" class="s-input"
-                    value="{{ settings.webdav_user | default('', true) }}"
-                    placeholder="Leave empty to disable Basic auth"
-                    autocomplete="off" spellcheck="false">
-            </div>
-            <div>
-                <label class="s-label" for="webdav_password">WebDAV Password</label>
-                <div style="position:relative">
-                    <input type="password" id="webdav_password" class="s-input"
-                        value="{{ settings.webdav_password | default('', true) }}"
-                        placeholder="Optional"
-                        style="padding-right:2.5rem"
-                        autocomplete="off" spellcheck="false">
-                    <button type="button" onclick="toggleWebdavPwdVisibility()"
-                        style="position:absolute;right:0.75rem;top:50%;transform:translateY(-50%);
-                               background:none;border:none;color:var(--text-sec);cursor:pointer">
-                        <i class="fa-solid fa-eye" id="webdav-eye-icon"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
-        <p style="font-size:0.78rem;color:var(--text-sec)">
-            <i class="fa-solid fa-circle-info"></i>
-            Movies: <code>/webdav/TOKEN/Movies/</code> ·
-            TV: <code>/webdav/TOKEN/TV Shows/</code> ·
-            NFO files are generated automatically.
-        </p>
-    </div>
-
 <!-- ── Databases ────────────────────────────────────────────────────── -->
-    <div class="settings-card">
+    <div class="settings-card" {{ 'hidden' if login_mode }}>
         <h2><i class="fa-solid fa-database"></i> Databases</h2>
         <p style="font-size:0.83rem;color:var(--text-sec);margin-bottom:1rem">
             Tracking and Storage 1 are required to boot the app and can't be edited
@@ -1207,7 +890,7 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
     <div class="settings-card">
         <h2><i class="fa-solid fa-box-archive"></i> Backup &amp; Restore</h2>
         <p class="bk-desc">
-            Export the settings and the custom catalogs to a JSON file,
+            Export the settings to a JSON file,
             or restore from one. Passwords and the session secret are never exported, but the file can hold bot
             tokens and database URIs, so keep it private.
         </p>
@@ -1233,14 +916,13 @@ document.addEventListener('DOMContentLoaded', sessLoadStatus);
 
         <div class="bk-chips">
             <span class="bk-chip"><i class="fa-solid fa-gear"></i> Settings</span>
-            <span class="bk-chip"><i class="fa-solid fa-layer-group"></i> Custom catalogs</span>
             <span class="bk-chip"><i class="fa-solid fa-credit-card"></i> Plans</span>
             <span class="bk-chip"><i class="fa-solid fa-key"></i> Access tokens</span>
         </div>
 
         <p class="bk-warn">
             <i class="fa-solid fa-triangle-exclamation"></i>
-            Restoring replaces your catalogs and reconnects extra databases and bot tokens from the file.
+            Restoring reconnects extra databases and bot tokens from the file.
             The TeleStremio library file is restored in TeleStremio under Settings → Backup → Import file, and replaces the library there.
         </p>
     </div>
@@ -1301,7 +983,7 @@ document.addEventListener('DOMContentLoaded', async function contributors() {
     <div class="rs-card">
         <div class="rs-spinner" aria-hidden="true"><i class="fa-solid fa-arrows-rotate"></i></div>
         <h3 id="rs-title">Restarting the server</h3>
-        <p id="restart-overlay-msg">Pulling the latest code and restarting. This usually takes 10 to 60 seconds.</p>
+        <p id="restart-overlay-msg">Restarting. This usually takes 10 to 60 seconds.</p>
         <ol class="rs-steps">
             <li data-step="0" class="on"><span></span>Restart requested</li>
             <li data-step="1"><span></span>Server offline</li>
@@ -1322,7 +1004,7 @@ document.addEventListener('DOMContentLoaded', async function contributors() {
 .rs-card #restart-overlay-msg { margin-top: .4rem; font-size: .9rem; color: var(--text-sec); line-height: 1.5; }
 .rs-steps { list-style: none; margin: 1.25rem 0 0; padding: .9rem 1rem; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--border); display: grid; gap: .55rem; text-align: left; font-size: .88rem; color: var(--text-sec); }
 .rs-steps li { display: flex; align-items: center; gap: .65rem; }
-.rs-steps li span { width: 10px; height: 10px; border-radius: 99px; border: 2px solid var(--border); flex-shrink: 0; transition: all .25s var(--ease); }
+.rs-steps li span { width: 10px; height: 10px; border-radius: 99px; border: 2px solid var(--border); flex-shrink: 0; transition: background-color .25s var(--ease), border-color .25s var(--ease), box-shadow .25s var(--ease); }
 .rs-steps li.on { color: var(--text); }
 .rs-steps li.on span { border-color: var(--primary); background: var(--primary); }
 .rs-steps li.now span { box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 25%, transparent); }
@@ -1334,7 +1016,7 @@ html.rs-lock, html.rs-lock body { overflow: hidden !important; }
 <!-- Floating save (mobile) -->
 <div class="fixed right-4 md:hidden z-30" style="bottom:calc(84px + env(safe-area-inset-bottom))">
     <button onclick="saveSettings()" aria-label="Save settings" data-shortcut-save
-        class="btn-primary w-14 h-14" style="box-shadow:0 8px 24px rgba(0,0,0,.35)">
+        class="btn-primary w-14 h-14" style="box-shadow:0 8px 24px rgb(var(--shadow-rgb) / .35)">
         <i class="fa-solid fa-floppy-disk text-lg"></i>
     </button>
 </div>
@@ -1350,44 +1032,8 @@ function toggleDuplicateProtection() {
     wrap.style.pointerEvents = replaceOn ? 'none' : '';
 }
 
-function toggleGlobalSearchFields() {
-    const enabled = document.getElementById('global_search').checked;
-    const fields = document.getElementById('global-search-fields');
 
-    if (fields) {
-        fields.style.display = enabled ? '' : 'none';
-    }
-}
 
-function toggleAnnouncementFields() {
-    const enabled = document.getElementById('announce_new_content').checked;
-    const fields = document.getElementById('announcement-fields');
-    if (fields) {
-        fields.style.display = enabled ? '' : 'none';
-    }
-}
-
-function toggleMediaflowFields() {
-    const hasProxy = document.getElementById('http_proxy_url').value.trim() !== '';
-    const wrap = document.getElementById('mediaflow-wrap');
-    const toggle = document.getElementById('mediaflow_proxy');
-    if (wrap) wrap.style.display = hasProxy ? '' : 'none';
-    if (!hasProxy && toggle) toggle.checked = false;
-    const pwdWrap = document.getElementById('mediaflow-password-wrap');
-    if (pwdWrap) pwdWrap.style.display = (hasProxy && toggle.checked) ? '' : 'none';
-}
-
-function toggleMfPwdVisibility() {
-    const input = document.getElementById('mediaflow_password');
-    const icon = document.getElementById('mf-eye-icon');
-    if (input.type === 'password') {
-        input.type = 'text';
-        icon.className = 'fa-solid fa-eye-slash';
-    } else {
-        input.type = 'password';
-        icon.className = 'fa-solid fa-eye';
-    }
-}
 
 function toggleSkipDeleteField() {
     const el = document.getElementById('skip_channel');
@@ -1540,7 +1186,7 @@ function addItem(listKey) {
     let value = newInput.value.trim();
     if (!value) return;
 
-    const channelLists = ['auth_channels', 'global_search_channels', 'manual_channels'];
+    const channelLists = ['auth_channels', 'manual_channels'];
     if (channelLists.includes(listKey)) {
         if (!isValidChannelId(value)) {
             alert('Invalid channel ID format: ' + value);
@@ -1631,7 +1277,7 @@ function removeItem(btn) {
 function collectList(listKey) {
     const container = document.getElementById(listKey + '_items');
     if (!container) return [];
-    const channelLists = ['auth_channels', 'global_search_channels', 'manual_channels'];
+    const channelLists = ['auth_channels', 'manual_channels'];
     return [...container.querySelectorAll('[data-list="' + listKey + '"]')]
         .map(i => {
             let val = '';
@@ -1648,18 +1294,6 @@ function collectList(listKey) {
 
 /* ── Save ──────────────────────────────────────────────────────────────── */
 
-function toggleWebdavPwdVisibility() {
-    const input = document.getElementById('webdav_password');
-    const icon = document.getElementById('webdav-eye-icon');
-    if (!input) return;
-    if (input.type === 'password') {
-        input.type = 'text';
-        if (icon) icon.className = 'fa-solid fa-eye-slash';
-    } else {
-        input.type = 'password';
-        if (icon) icon.className = 'fa-solid fa-eye';
-    }
-}
 
 async function saveSettings() {
     const btn   = document.getElementById('save-btn');
@@ -1667,24 +1301,16 @@ async function saveSettings() {
 
     const channelFields = [
         ...collectList('auth_channels'),
-        ...collectList('global_search_channels'),
         ...collectList('manual_channels'),
     ];
-    const acEl = document.getElementById('announcement_channel');
     const scEl = document.getElementById('skip_channel');
-    const acId = (acEl.dataset.id || extractChannelId(acEl.value.trim()));
     const scId = (scEl.dataset.id || extractChannelId(scEl.value.trim()));
-    if (acId) channelFields.push(acId);
     if (scId) channelFields.push(scId);
     for (const c of channelFields) {
         if (!isValidChannelId(c)) {
             alert('Only channel IDs in -100xxxxxxxxxx format are accepted: ' + c);
             return;
         }
-    }
-    if (acEl.value.trim() && !acId) {
-        alert('Announcement channel must be -100xxxxxxxxxx format.');
-        return;
     }
     if (scEl.value.trim() && !scId) {
         alert('Skip channel must be -100xxxxxxxxxx format.');
@@ -1720,29 +1346,11 @@ async function saveSettings() {
         fanart_shuffle:                document.getElementById('fanart_shuffle').checked,
         fanart_shuffle_interval:       parseInt(document.getElementById('fanart_shuffle_interval').value, 10) || 0,
         fanart_low_res_poster:         document.getElementById('fanart_low_res_poster').checked,
-        anilist_auto_sync:             document.getElementById('anilist_auto_sync') ? document.getElementById('anilist_auto_sync').checked : true,
-        jellyfin_auto_sync:            document.getElementById('jellyfin_auto_sync') ? document.getElementById('jellyfin_auto_sync').checked : true,
-        jellyfin_sync_dir:             document.getElementById('jellyfin_sync_dir') ? document.getElementById('jellyfin_sync_dir').value.trim() : './jellyfin_library',
-        upstream_repo:                 document.getElementById('upstream_repo').value.trim(),
-        upstream_branch:               document.getElementById('upstream_branch').value.trim(),
         auth_channels:                 collectList('auth_channels'),
         anime_channels:                collectAnimeChannels(),
-        http_proxy_url:                document.getElementById('http_proxy_url').value.trim(),
-        show_proxy_and_non_proxy_both: document.getElementById('show_proxy_and_non_proxy_both').checked,
-        mediaflow_proxy:               document.getElementById('mediaflow_proxy').checked,
-        mediaflow_password:            document.getElementById('mediaflow_password').value,
-        cf_stream_url:                 document.getElementById('cf_stream_url').value.trim(),
-        cf_stream_secret:              document.getElementById('cf_stream_secret').value.trim(),
-        cf_stream_mode:                document.getElementById('cf_stream_mode').value,
-        webdav_user:                   document.getElementById('webdav_user').value.trim(),
-        webdav_password:               document.getElementById('webdav_password').value,
         multi_tokens:                  collectList('multi_tokens'),
         extra_databases:               collectList('extra_databases'),
-        global_search:                 document.getElementById('global_search').checked,
-        global_search_channels:        collectList('global_search_channels'),
         manual_channels:               collectList('manual_channels'),
-        announce_new_content:          document.getElementById('announce_new_content').checked,
-        announcement_channel:          (function(){const el=document.getElementById('announcement_channel');return el.dataset.id||extractChannelId(el.value.trim());})(),
         skip_channel:                  (function(){const el=document.getElementById('skip_channel');return el.dataset.id||extractChannelId(el.value.trim());})(),
         delete_on_metadata_fail:       document.getElementById('delete_on_metadata_fail').checked,
     };
@@ -1849,11 +1457,8 @@ function renderSettings(s) {
     toggleDuplicateProtection();
     document.getElementById('hide_catalog').checked = !!s.hide_catalog;
     document.getElementById('catalog_name').value = s.catalog_name || '';
-    document.getElementById('show_proxy_and_non_proxy_both').checked = !!s.show_proxy_and_non_proxy_both;
-    document.getElementById('global_search').checked = !!s.global_search;
     const dsEl = document.getElementById('default_streaming');
     if (dsEl) dsEl.checked = s.default_streaming === 'userbot';
-    document.getElementById('announce_new_content').checked = !!s.announce_new_content;
     document.getElementById('delete_on_metadata_fail').checked = !!s.delete_on_metadata_fail;
     toggleGlobalSearchFields();
     toggleAnnouncementFields();
@@ -1881,35 +1486,12 @@ function renderSettings(s) {
     document.getElementById('fanart_low_res_poster').checked = (s.fanart_low_res_poster ?? true);
     togglePosterProvider();
     toggleFanartShuffle();
-    document.getElementById('upstream_repo').value = s.upstream_repo || '';
-    document.getElementById('upstream_branch').value = s.upstream_branch || '';
-    document.getElementById('http_proxy_url').value = s.http_proxy_url || '';
-    document.getElementById('mediaflow_proxy').checked = !!s.mediaflow_proxy;
-    document.getElementById('mediaflow_password').value = s.mediaflow_password || '';
-    document.getElementById('cf_stream_url').value = s.cf_stream_url || '';
-    document.getElementById('cf_stream_secret').value = s.cf_stream_secret || '';
-    document.getElementById('cf_stream_mode').value = s.cf_stream_mode || 'off';
-    const wu = document.getElementById('webdav_user');
-    if (wu) wu.value = s.webdav_user || '';
-    const wp = document.getElementById('webdav_password');
-    if (wp) wp.value = s.webdav_password || '';
-    toggleMediaflowFields();
 
     const titles = s.channel_titles || {};
     rebuildAuthChannels(s.auth_channels, s.anime_channels, titles);
     rebuildSimpleList('multi_tokens_items', s.multi_tokens, 'text');
-    rebuildSimpleList('global_search_channels_items', s.global_search_channels, 'text', titles);
     rebuildSimpleList('manual_channels_items', s.manual_channels, 'text', titles);
 
-    const ac = document.getElementById('announcement_channel');
-    if (ac) {
-        const acid = s.announcement_channel || '';
-        ac.dataset.id = acid;
-        ac.value = acid ? (titles[acid] || acid) : '';
-        ac.readOnly = !!acid;
-        const acBtn = document.getElementById('announcement_channel_clear');
-        if (acBtn) acBtn.style.display = acid ? '' : 'none';
-    }
     const sc = document.getElementById('skip_channel');
     if (sc) {
         const scid = s.skip_channel || '';
@@ -1928,7 +1510,7 @@ function rebuildSimpleList(containerId, values, inputType, titles) {
     const container = document.getElementById(containerId);
     if (!container) return;
     const listKey = containerId.replace('_items', '');
-    const channelLists = ['global_search_channels', 'manual_channels'];
+    const channelLists = ['manual_channels'];
     titles = titles || {};
 
     container.innerHTML = '';
@@ -2048,7 +1630,7 @@ function toggleLiveLogs() {
 }
 
 async function restartApp() {
-    if (!confirm('Restart the app now? It will pull the latest code and be unreachable for a few seconds.')) return;
+    if (!confirm('Restart the app now? It will be unreachable for about 30 seconds.')) return;
 
     let before = null;
     try { before = (await (await fetch('/api/admin/health')).json()).start_time; } catch (e) {}
@@ -2109,36 +1691,11 @@ window.addEventListener('DOMContentLoaded', () => {
         showToast('The app restarted successfully and is back online.', 'success', 'Restart complete', 8000);
     }
     toggleDuplicateProtection();
-    toggleMediaflowFields();
     loadDbStats();
     loadLogs();
 });
 
 // Cloudflare Worker connection test (from micasa96's fork)
-async function testCfWorker() {
-    const btn = document.getElementById('cf-test-btn');
-    const out = document.getElementById('cf-test-result');
-    btn.disabled = true;
-    out.textContent = 'Testing…';
-    out.style.color = 'var(--text-sec)';
-    try {
-        const res = await fetch('/api/admin/settings/cf-test', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                url: document.getElementById('cf_stream_url').value.trim(),
-                secret: document.getElementById('cf_stream_secret').value.trim()
-            })
-        });
-        const data = await res.json();
-        out.textContent = data.message || (data.ok ? 'OK' : 'Failed');
-        out.style.color = data.ok ? 'var(--ok)' : 'var(--danger)';
-    } catch (e) {
-        out.textContent = 'Request failed: ' + e;
-        out.style.color = 'var(--danger)';
-    }
-    btn.disabled = false;
-}
 </script>
 
 {% endblock %}

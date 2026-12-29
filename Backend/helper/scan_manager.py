@@ -4,13 +4,18 @@ import asyncio
 import time
 from typing import Any, Dict, List, Optional
 
+from pyrogram.enums import ChatType
 from pyrogram.errors import FloodWait, ChannelPrivate, ChatAdminRequired
 
+from Backend.config import Telegram
 from Backend.logger import LOGGER
+from Backend.helper.database import library_lock
 from Backend.helper.encrypt import encode_string, decode_string
 from Backend.helper.metadata import metadata, extract_default_id
+from Backend.helper.metadata.providers import cinemeta
+from Backend.helper.metadata.common import forget_lookups
 from Backend.helper.metadata.parse import quality_hint_from_media
-from Backend.helper.pyro import apply_video_thumb_to_metadata, clean_filename, finalize_media_name, get_readable_file_size
+from Backend.helper.pyro import clean_filename, finalize_media_name, get_readable_file_size, read_messages
 from Backend.helper.skip_channel import is_skip_channel, route_to_skip_channel
 from Backend.helper.split_files import parse_split_info
 from Backend.helper.subtitles import ingest_subtitle, is_subtitle_file
@@ -19,9 +24,11 @@ SCAN_BATCH_SIZE = 200
 SCAN_MAX_EMPTY_BATCHES = 10    
 SCAN_MAX_ID_CAP = 1_000_000    
 SCAN_BATCH_DELAY = 0.5         
+SCAN_FETCH_TRIES = 3
+SCAN_RETRY_DELAY = 5
 SCAN_PERSIST_EVERY = 1         
 SCAN_PROBE_TEXT = "🔄"         
-SCAN_PROCESS_CONCURRENCY = 8   
+SCAN_PROCESS_CONCURRENCY = 24   
 
 DBCHECK_CONCURRENCY = 5        
 DBCHECK_BATCH_DELAY = 0.3      
@@ -52,7 +59,9 @@ class ScanManager:
         self._task: Optional[asyncio.Task] = None
         self._cancel = False
         self._lock = asyncio.Lock()
-        self._db_lock = asyncio.Lock()
+        self._persist_lock = asyncio.Lock()
+        self._scan_new_lock = asyncio.Lock()
+        self._process_sem = asyncio.Semaphore(SCAN_PROCESS_CONCURRENCY)
         self.state: Dict[str, Any] = self._blank_state()
 
     # State helpers
@@ -70,11 +79,14 @@ class ScanManager:
             "range_start": None,
             "range_end": None,
             "cursors": {},               
+            "channel_progress": {},
+            "parallel_clients": 1,
             "counters": {
                 "total_found": 0,
                 "processed": 0,
                 "indexed": 0,
                 "skipped_dup": 0,
+                "skipped_existing": 0,
                 "skipped_meta": 0,
                 "skipped_nonvid": 0,
                 "subtitles_added": 0,
@@ -94,6 +106,7 @@ class ScanManager:
             "processed": 0,
             "indexed": 0,
             "skipped_dup": 0,
+            "skipped_existing": 0,
             "skipped_meta": 0,
             "skipped_nonvid": 0,
             "subtitles_added": 0,
@@ -116,6 +129,7 @@ class ScanManager:
             doc.pop("_id", None)
             merged = self._blank_state()
             merged.update(doc)
+            merged["counters"] = {**self._blank_counters(), **(merged.get("counters") or {})}
             merged["cursors"] = {str(k): int(v) for k, v in (merged.get("cursors") or {}).items()}
             if merged["status"] == "running":
                 merged["status"] = "paused"
@@ -129,15 +143,16 @@ class ScanManager:
     async def _persist(self) -> None:
         if self._db is None:
             return
-        self.state["updated_at"] = _now()
-        try:
-            doc = dict(self.state)
-            doc["_id"] = _SCAN_DOC_ID
-            await self._db.dbs["tracking"][_STATE_COLLECTION].update_one(
-                {"_id": _SCAN_DOC_ID}, {"$set": doc}, upsert=True
-            )
-        except Exception as e:
-            LOGGER.error(f"[ScanManager] persist failed: {e}")
+        async with self._persist_lock:
+            self.state["updated_at"] = _now()
+            try:
+                doc = dict(self.state)
+                doc["_id"] = _SCAN_DOC_ID
+                await self._db.dbs["tracking"][_STATE_COLLECTION].update_one(
+                    {"_id": _SCAN_DOC_ID}, {"$set": doc}, upsert=True
+                )
+            except Exception as e:
+                LOGGER.error(f"[ScanManager] persist failed: {e}")
 
     def get_status(self) -> Dict[str, Any]:
         s = self.state
@@ -167,6 +182,8 @@ class ScanManager:
             "elapsed": _fmt_elapsed(elapsed),
             "elapsed_seconds": int(elapsed),
             "error": s["error"],
+            "channel_progress": dict(s.get("channel_progress") or {}),
+            "parallel_clients": int(s.get("parallel_clients", 1) or 1),
         }
 
     async def _stream_id_exists(self, channel: int, msg_id: int) -> bool:
@@ -190,6 +207,82 @@ class ScanManager:
             if await storage["tv"].find_one({"seasons.episodes.telegram.parts": part_match}):
                 return True
         return False
+
+    def _client_pool(self, primary) -> list:
+        """All clients that can read channel history: the passed client first,
+        then every streaming bot, then the userbot (last — most flood-sensitive)."""
+        if Telegram.LOGIN_MODE:  # a bot may not be in the chat, and it posts there to find the newest message; see _readers
+            return [primary]
+        pool = []
+        def _add(c):
+            if c is not None and all(c is not x for x in pool):
+                pool.append(c)
+        _add(primary)
+        try:
+            from Backend.pyrofork.bot import multi_clients
+            for c in list(multi_clients.values()):
+                _add(c)
+        except Exception:
+            pass
+        try:
+            import Backend.pyrofork.bot as botmod
+            _add(getattr(botmod, "Userbot", None))
+        except Exception:
+            pass
+        return pool or [primary]
+
+    async def _stream_ids_exist_bulk(self, channel: int, msg_ids) -> set:
+        """Existing msg_ids (for this channel) among msg_ids — one query per
+        storage collection instead of up to four per file. Mirrors
+        _stream_id_exists. Stored ``telegram`` is a LIST of quality entries,
+        each carrying its own ``id`` and optional ``parts`` — iterate the
+        entries, never treat the list as a dict."""
+        db = self._db
+        found = set()
+        ids = [int(m) for m in msg_ids]
+        if not ids:
+            return found
+        encoded = await asyncio.gather(
+            *[encode_string({"chat_id": channel, "msg_id": mid}) for mid in ids],
+            return_exceptions=True,
+        )
+        hash_to_id = {enc: mid for mid, enc in zip(ids, encoded) if isinstance(enc, str)}
+        id_set = set(ids)
+
+        def _collect_ids(qualities):
+            for q in qualities or []:
+                if isinstance(q, dict):
+                    h = q.get("id")
+                    if h in hash_to_id:
+                        found.add(hash_to_id[h])
+
+        def _collect_parts(qualities):
+            for q in qualities or []:
+                if not isinstance(q, dict):
+                    continue
+                for part in q.get("parts") or []:
+                    if part.get("chat_id") == channel and int(part.get("msg_id", 0) or 0) in id_set:
+                        found.add(int(part["msg_id"]))
+
+        for i in range(1, db.current_db_index + 1):
+            storage = db.dbs.get(f"storage_{i}")
+            if storage is None:
+                continue
+            if hash_to_id:
+                hashes = list(hash_to_id)
+                async for doc in storage["movie"].find({"telegram.id": {"$in": hashes}}, {"telegram.id": 1}):
+                    _collect_ids(doc.get("telegram"))
+                async for doc in storage["tv"].find({"seasons.episodes.telegram.id": {"$in": hashes}}, {"seasons.episodes.telegram.id": 1}):
+                    for season in doc.get("seasons") or []:
+                        for ep in season.get("episodes") or []:
+                            _collect_ids(ep.get("telegram"))
+            async for doc in storage["movie"].find({"telegram.parts": {"$elemMatch": {"chat_id": channel, "msg_id": {"$in": ids}}}}, {"telegram.parts": 1}):
+                _collect_parts(doc.get("telegram"))
+            async for doc in storage["tv"].find({"seasons.episodes.telegram.parts": {"$elemMatch": {"chat_id": channel, "msg_id": {"$in": ids}}}}, {"seasons.episodes.telegram.parts": 1}):
+                for season in doc.get("seasons") or []:
+                    for ep in season.get("episodes") or []:
+                        _collect_parts(ep.get("telegram"))
+        return found
 
     async def start(self, client, channels: List[str], mode: str = "scan") -> Dict[str, Any]:
         async with self._lock:
@@ -251,44 +344,6 @@ class ScanManager:
             return {"ok": True, "message": f"{'Rescan' if mode == 'rescan' else 'Scan'} started.",
                     "status": self.get_status()}
 
-    async def start_range(
-        self, client, channel: str | int, start_id: int, end_id: int, mode: str = "scan"
-    ) -> Dict[str, Any]:
-        async with self._lock:
-            if self.state["status"] == "running":
-                return {"ok": False, "message": "A scan is already running."}
-
-            ch_str = str(channel).strip()
-            if not ch_str:
-                return {"ok": False, "message": "No channel specified."}
-
-            start_id = max(1, int(start_id))
-            end_id = max(start_id, int(end_id))
-
-            self.state["selected_channels"] = [ch_str]
-            self.state["pending"] = [ch_str]
-            self.state["counters"] = self._blank_counters()
-            self.state["mode"] = mode
-            self.state["status"] = "running"
-            self.state["error"] = None
-            self.state["finished_at"] = 0.0
-            self.state["started_at"] = _now()
-            self._cancel = False
-
-            # Set explicit range bounds
-            self.state["range_start"] = start_id
-            self.state["range_end"] = end_id
-            self.state["cursors"][ch_str] = start_id
-
-            await self._persist()
-
-            self._task = asyncio.create_task(self._run(client))
-            return {
-                "ok": True,
-                "message": f"Targeted range scan ({start_id}-{end_id}) started.",
-                "status": self.get_status(),
-            }
-
     async def reset(self, channel: Optional[str | int] = None) -> Dict[str, Any]:
         async with self._lock:
             if self.state.get("status") == "running":
@@ -330,44 +385,68 @@ class ScanManager:
         return {"ok": True, "message": "Stop requested — the scan will pause after the current batch."}
 
     async def _run(self, client) -> None:
+        pool = self._client_pool(client)
+        self.state["parallel_clients"] = len(pool)
+        # Many chats read at once by one account would hit Telegram's limits
+        one_chat = {id(c): asyncio.Lock() for c in pool}
         try:
-            while self.state["pending"] and not self._cancel:
-                ch = self.state["pending"][0]
+            async def _scan_one(ch, cli):
                 try:
                     ch_id = int(ch)
                 except ValueError:
                     LOGGER.warning(f"[ScanManager] invalid channel id: {ch}")
-                    self.state["pending"].pop(0)
+                    if ch in self.state["pending"]:
+                        self.state["pending"].remove(ch)
                     await self._persist()
-                    continue
+                    return None
+                prog = self.state.setdefault("channel_progress", {}).setdefault(str(ch), {})
+                prog.update({"name": str(ch_id), "current_id": int(self.state["cursors"].get(str(ch), 1) or 1), "target_id": 0, "done": False})
+                async with one_chat[id(cli)]:
+                    if self._cancel:
+                        return False
+                    reads: Dict[int, asyncio.Task] = {}
+                    try:
+                        completed = await self._scan_channel(cli, ch_id, ch, reads)
+                    finally:
+                        for read in reads.values():
+                            read.cancel()
+                if completed and not self._cancel:
+                    if ch in self.state["pending"]:
+                        self.state["pending"].remove(ch)
+                    prog["done"] = True
+                await self._persist()
+                return completed
 
-                completed = await self._scan_channel(client, ch_id, ch)
-                if self._cancel:
-                    break
-                if completed:
-                    if self.state["pending"] and self.state["pending"][0] == ch:
-                        self.state["pending"].pop(0)
-                    await self._persist()
+            channels = list(self.state["pending"])
+            if channels:
+                LOGGER.info(f"[ScanManager] Scanning {len(channels)} channel(s) with {len(pool)} client(s) in parallel.")
+                results = await asyncio.gather(
+                    *(_scan_one(ch, pool[i % len(pool)]) for i, ch in enumerate(channels)),
+                    return_exceptions=True,
+                )
+                for res in results:
+                    if isinstance(res, (ChannelPrivate, ChatAdminRequired)):
+                        raise res
+                    if isinstance(res, Exception):
+                        self.state["error"] = str(res)
+                        LOGGER.error(f"[ScanManager] channel scan failed: {res}")
 
             if self._cancel:
                 self.state["status"] = "cancelled"
                 LOGGER.info("[ScanManager] Scan cancelled by user (resumable).")
+            elif self.state["error"]:
+                self.state["status"] = "error"
             else:
                 self.state["status"] = "completed"
                 self.state["current_channel"] = None
                 self.state["current_channel_name"] = ""
                 LOGGER.info("[ScanManager] Scan completed.")
-                try:
-                    from Backend.helper.auto_sync import schedule_auto_sync
-                    schedule_auto_sync(delay_seconds=1.0)
-                except Exception as e:
-                    LOGGER.debug(f"[ScanManager] Auto-sync trigger error: {e}")
             self.state["finished_at"] = _now()
             await self._persist()
 
         except (ChannelPrivate, ChatAdminRequired) as e:
             self.state["status"] = "error"
-            self.state["error"] = f"Access denied to channel — make sure the bot is an admin. ({e})"
+            self.state["error"] = f"Access denied to channel — make sure the bot is an admin there, or your account a member. ({e})"
             self.state["finished_at"] = _now()
             LOGGER.error(f"[ScanManager] {self.state['error']}")
             await self._persist()
@@ -381,9 +460,39 @@ class ScanManager:
             LOGGER.error(f"[ScanManager] Unexpected error: {e}")
             await self._persist()
 
-    async def _scan_channel(self, client, chat_id: int, ch_key: str) -> bool:
+    # Login mode: the bots help the account to read a channel. Not a group: there a bot may not see every message.
+    @staticmethod
+    def _readers(client, chat) -> list:
+        from Backend.pyrofork.bot import multi_clients
+        if not Telegram.LOGIN_MODE or getattr(chat, "type", None) != ChatType.CHANNEL:
+            return [client]
+        return [client, *(c for c in multi_clients.values() if c is not client)]
+
+    # The messages with these ids, or None when they cannot be read. What a bot cannot read, the account reads.
+    async def _read_batch(self, readers: list, locks: list, number: int, chat_id: int, ids: list):
+        turn = number % len(readers)
+        for reader in [turn] * (turn > 0) + [0] * SCAN_FETCH_TRIES:
+            async with locks[reader]:
+                try:
+                    messages = await read_messages(readers[reader], chat_id, ids)
+                    await asyncio.sleep(SCAN_BATCH_DELAY)
+                    if reader == 0 or any(not m.empty for m in messages):
+                        return messages
+                except FloodWait as e:
+                    LOGGER.info(f"[ScanManager] FloodWait {e.value}s — sleeping…")
+                    if reader == 0:  # instead of waiting for a bot, the account reads the batch
+                        await asyncio.sleep(e.value)
+                except Exception as e:
+                    LOGGER.error(f"[ScanManager] Batch fetch error at {ids[0]}: {e}")
+                    if reader == 0:
+                        await asyncio.sleep(SCAN_RETRY_DELAY)
+        return None
+
+    # `reads` holds the batches that are read ahead (first id: task); the caller cancels what is left
+    async def _scan_channel(self, client, chat_id: int, ch_key: str, reads: Dict[int, asyncio.Task]) -> bool:
         s = self.state
 
+        chat = None
         try:
             chat = await client.get_chat(chat_id)
             s["current_channel_name"] = getattr(chat, "title", str(chat_id))
@@ -403,7 +512,12 @@ class ScanManager:
             use_probe = True
             s["current_target_id"] = last_id
         else:
-            last_id = await self._probe_last_message_id(client, chat_id)
+            try:
+                last_id = await self._probe_last_message_id(client, chat_id)
+            except Exception as e:
+                return self._stop_channel(f"could not read the newest message: {e}")
+            if last_id == 0:  # an empty chat
+                return True
             use_probe = last_id is not None and last_id >= 1
             s["current_target_id"] = last_id if use_probe else 0
             current = int(s["cursors"].get(str(ch_key), 1) or 1)
@@ -412,11 +526,19 @@ class ScanManager:
             f"[ScanManager] Scanning {s['current_channel_name']} ({chat_id}) from id {current}"
             + (f" up to {last_id}" if use_probe else " (heuristic mode - probe unavailable)")
         )
+        _prog = self.state.setdefault("channel_progress", {}).setdefault(str(ch_key), {})
+        _prog.update({"name": s.get("current_channel_name", ""), "current_id": int(current), "target_id": int(last_id or 0)})
 
         empty_streak = 0
         batch_count = 0
+        offline = 0
+        readers = self._readers(client, chat) if use_probe else [client]
+        locks = [asyncio.Lock() for _ in readers]
 
-        while not self._cancel and current < SCAN_MAX_ID_CAP:
+        def ids_from(start: int) -> list:
+            return list(range(start, min(start + SCAN_BATCH_SIZE, last_id + 1 if use_probe else SCAN_MAX_ID_CAP)))
+
+        while not self._cancel and (use_probe or current < SCAN_MAX_ID_CAP):
             # Stop condition
             if use_probe:
                 if current > last_id:
@@ -424,52 +546,36 @@ class ScanManager:
             elif empty_streak >= SCAN_MAX_EMPTY_BATCHES:
                 break
 
-            upper = min(current + SCAN_BATCH_SIZE, SCAN_MAX_ID_CAP)
-            if use_probe:
-                upper = min(upper, last_id + 1)
-            batch_ids = list(range(current, upper))
+            batch_ids = ids_from(current)
             if not batch_ids:
                 break
 
-            try:
-                messages = await client.get_messages(chat_id, batch_ids)
-            except FloodWait as e:
-                LOGGER.info(f"[ScanManager] FloodWait {e.value}s — sleeping…")
-                await asyncio.sleep(e.value)
-                try:
-                    messages = await client.get_messages(chat_id, batch_ids)
-                except Exception as ex:
-                    LOGGER.error(f"[ScanManager] Retry failed at {current}: {ex}")
-                    s["counters"]["errors"] += 1
-                    current = upper
-                    empty_streak += 1
-                    s["cursors"][str(ch_key)] = current
-                    s["current_id"] = current
-                    continue
-            except Exception as e:
-                LOGGER.error(f"[ScanManager] Batch fetch error at {current}: {e}")
-                s["counters"]["errors"] += 1
-                current = upper
-                empty_streak += 1
-                s["cursors"][str(ch_key)] = current
-                s["current_id"] = current
-                continue
-
-            if not isinstance(messages, list):
-                messages = [messages]
+            # One batch per reader is on its way while this one is indexed
+            for start in range(current, current + len(readers) * SCAN_BATCH_SIZE, SCAN_BATCH_SIZE):
+                if start not in reads and (ids := ids_from(start)):
+                    reads[start] = asyncio.create_task(self._read_batch(readers, locks, start // SCAN_BATCH_SIZE, chat_id, ids))
+            messages = await reads.pop(current)
+            if messages is None:
+                return self._stop_channel(f"could not read messages from id {current}")
 
             to_process = [m for m in messages if m is not None and not m.empty]
             batch_had_content = bool(to_process)
 
+            unmatched, failed = s["counters"]["skipped_meta"], cinemeta.failed_requests
             if to_process:
                 s["counters"]["total_found"] += len(to_process)
-                sem = asyncio.Semaphore(SCAN_PROCESS_CONCURRENCY)
+                known_existing = None
+                try:
+                    _ch_int = int(str(chat_id).replace("-100", ""))
+                    known_existing = await self._stream_ids_exist_bulk(_ch_int, [m.id for m in to_process])
+                except Exception as e:
+                    LOGGER.warning(f"[ScanManager] Bulk dup-check failed at {current}: {e}")
 
-                async def _worker(msg, sem=sem, s=s):
-                    async with sem:
+                async def _worker(msg, s=s):
+                    async with self._process_sem:
                         if self._cancel:
                             return
-                        await self._process_message(client, msg, chat_id)
+                        await self._process_message(client, msg, chat_id, known_existing=known_existing)
                         s["counters"]["processed"] += 1
 
                 await asyncio.gather(*(_worker(m) for m in to_process))
@@ -480,22 +586,63 @@ class ScanManager:
                 await self._persist()
                 return False
 
+            # Without internet every title lookup fails like an unknown title does
+            if s["counters"]["skipped_meta"] > unmatched:
+                online = await cinemeta.reachable()
+                if not online or cinemeta.failed_requests > failed:
+                    forget_lookups()
+                    offline += 1
+                    if offline < SCAN_FETCH_TRIES:  # a short break: index this batch again
+                        await asyncio.sleep(SCAN_RETRY_DELAY)
+                        continue
+                    if not online:
+                        return self._stop_channel(f"could not look up titles from id {current}")
+            offline = 0
+
             empty_streak = 0 if batch_had_content else empty_streak + 1
-            current = upper
+            current = batch_ids[-1] + 1
             s["cursors"][str(ch_key)] = current
             s["current_id"] = current
+            _prog["current_id"] = int(current)
 
             batch_count += 1
             if batch_count % SCAN_PERSIST_EVERY == 0:
                 await self._persist()
 
-            await asyncio.sleep(SCAN_BATCH_DELAY)
-
         await self._persist()
         LOGGER.info(f"[ScanManager] Finished {s['current_channel_name']} at id {current}")
         return True
 
+    # The cursor stays where it is, so the next scan reads these messages again
+    def _stop_channel(self, reason: str) -> bool:
+        s = self.state
+        s["counters"]["errors"] += 1
+        s["error"] = f"{s['current_channel_name']}: {reason}. The next scan continues there."
+        LOGGER.error(f"[ScanManager] {s['error']}")
+        return False
+
+    # Login mode: scan the ticked chats from where the last scan ended. Runs at
+    # every start and when the ticks change; a running scan is stopped first.
+    async def scan_new(self) -> None:
+        from Backend.helper.settings_manager import SettingsManager
+        from Backend.pyrofork.bot import multi_clients
+        async with self._scan_new_lock:
+            if self.state["status"] == "running" and self._task:
+                self._cancel = True
+                await asyncio.wait({self._task})
+            chats = SettingsManager.current().auth_channels
+            self.state["pending"] = [c for c in self.state["pending"] if c in chats]
+            if chats and 0 in multi_clients:
+                await self.start(multi_clients[0], chats)
+
     async def _probe_last_message_id(self, client, chat_id: int):
+        # A bot cannot read history, so it posts and deletes a message. A user's
+        # account can, and must never post in the chat.
+        if not client.me.is_bot:
+            async for message in client.get_chat_history(chat_id, limit=1):
+                return message.id
+            return 0
+
         probe = None
         try:
             probe = await client.send_message(chat_id, SCAN_PROBE_TEXT)
@@ -521,7 +668,7 @@ class ScanManager:
             )
         return last_id
 
-    async def _process_message(self, client, message, chat_id: int) -> None:
+    async def _process_message(self, client, message, chat_id: int, known_existing=None) -> None:
         s = self.state
         db = self._db
 
@@ -561,12 +708,17 @@ class ScanManager:
         size = get_readable_file_size(file.file_size)
         channel_int = int(str(chat_id).replace("-100", ""))
 
-        try:
-            if await self._stream_id_exists(channel_int, msg_id):
-                s["counters"]["skipped_dup"] += 1
+        if known_existing is not None:
+            if msg_id in known_existing:
+                s["counters"]["skipped_existing"] = s["counters"].get("skipped_existing", 0) + 1
                 return
-        except Exception as e:
-            LOGGER.warning(f"[ScanManager] Dup-check error msg {msg_id}: {e}")
+        else:
+            try:
+                if await self._stream_id_exists(channel_int, msg_id):
+                    s["counters"]["skipped_existing"] = s["counters"].get("skipped_existing", 0) + 1
+                    return
+            except Exception as e:
+                LOGGER.warning(f"[ScanManager] Dup-check error msg {msg_id}: {e}")
 
         quality_hint = None
         if message.video:
@@ -617,11 +769,15 @@ class ScanManager:
 
         title_clean = finalize_media_name(title, bool(metadata_info.get('group_key')))
         encoded = metadata_info.get("encoded_string") or await encode_string({"chat_id": channel_int, "msg_id": msg_id})
-        await apply_video_thumb_to_metadata(metadata_info, message, encoded, client)
+        # Thumbnails are generated on demand by /thumb; fetching them per file slows bulk scans.
 
         insert_status: dict = {}
         try:
-            async with self._db_lock:
+            async with library_lock:
+                # It can have arrived as a new post during the lookup above
+                if await self._stream_id_exists(channel_int, msg_id):
+                    s["counters"]["skipped_existing"] = s["counters"].get("skipped_existing", 0) + 1
+                    return
                 updated_id = await db.insert_media(
                     metadata_info,
                     channel=channel_int,
@@ -804,7 +960,28 @@ class DbCheckManager:
         return {"ok": True, "message": "Stop requested — finishing the current batch."}
 
     # Single-message check
-    async def _check_message(self, client, stream_hash: str):
+    def _client_pool(self, primary) -> list:
+        """All clients that can check messages: the passed client first, then
+        every streaming bot, then the userbot (last — most flood-sensitive)."""
+        pool = []
+
+        def _add(c):
+            if c is not None and all(c is not x for x in pool):
+                pool.append(c)
+
+        _add(primary)
+        try:
+            import Backend.pyrofork.bot as botmod
+            for c in list(botmod.multi_clients.values()):
+                _add(c)
+            _add(getattr(botmod, "Userbot", None))
+        except Exception:
+            pass
+        return pool or [primary]
+
+    # Multi-client message check: the first client that can answer decides.
+    # None (unknown) only when no client could reach the chat at all.
+    async def _check_message(self, clients, stream_hash: str):
         try:
             decoded = await decode_string(stream_hash)
             if isinstance(decoded, dict) and "parts" in decoded:
@@ -812,38 +989,41 @@ class DbCheckManager:
                 if not parts:
                     return False
                 for part in parts:
-                    alive = await self._check_one(client, part.get("chat_id"), part.get("msg_id"))
+                    alive = await self._check_one(clients, part.get("chat_id"), part.get("msg_id"))
                     if alive is None:
                         return None
                     if not alive:
                         return False
                 return True
-            return await self._check_one(client, decoded.get("chat_id"), decoded.get("msg_id"))
-        except FloodWait as e:
-            await asyncio.sleep(e.value)
-            return await self._check_message(client, stream_hash)
+            return await self._check_one(clients, decoded.get("chat_id"), decoded.get("msg_id"))
         except Exception:
             return None
 
-    async def _check_one(self, client, chat_id, msg_id):
+    async def _check_one(self, clients, chat_id, msg_id):
         if chat_id is None or msg_id is None:
             return False
-        try:
-            chat_id = int(f"-100{chat_id}")
-            msg_id = int(msg_id)
-            msg = await client.get_messages(chat_id, msg_id)
-            if msg is None or msg.empty:
-                return False
-            return True
-        except FloodWait as e:
-            await asyncio.sleep(e.value)
-            return await self._check_one(client, str(chat_id).replace("-100", ""), msg_id)
-        except Exception:
-            return None
+        chat_id = int(f"-100{chat_id}")
+        msg_id = int(msg_id)
+        for client in clients:
+            try:
+                msg = await client.get_messages(chat_id, msg_id)
+                return not (msg is None or msg.empty)
+            except FloodWait as e:
+                await asyncio.sleep(e.value)
+                try:
+                    msg = await client.get_messages(chat_id, msg_id)
+                    return not (msg is None or msg.empty)
+                except Exception:
+                    continue
+            except Exception:
+                continue
+        return None
 
-    async def _process_batch(self, client, batch: List[str]):
-        tasks = [self._check_message(client, h) for h in batch]
+
+    async def _process_batch(self, clients, batch: List[str]):
+        tasks = [self._check_message(clients, h) for h in batch]
         return await asyncio.gather(*tasks, return_exceptions=True)
+
 
     async def _record_results(self, batch: List[str], results) -> None:
         s = self.state
@@ -868,6 +1048,7 @@ class DbCheckManager:
     async def _run(self, client) -> None:
         db = self._db
         s = self.state
+        clients = self._client_pool(client)
         try:
             for i in range(1, db.current_db_index + 1):
                 storage = db.dbs.get(f"storage_{i}")
@@ -889,7 +1070,7 @@ class DbCheckManager:
                             if self._cancel:
                                 break
                             batch = stream_ids[x:x + DBCHECK_CONCURRENCY]
-                            results = await self._process_batch(client, batch)
+                            results = await self._process_batch(clients, batch)
                             await self._record_results(batch, results)
                             await asyncio.sleep(DBCHECK_BATCH_DELAY)
 
@@ -913,7 +1094,7 @@ class DbCheckManager:
                             if self._cancel:
                                 break
                             batch = stream_ids[x:x + DBCHECK_CONCURRENCY]
-                            results = await self._process_batch(client, batch)
+                            results = await self._process_batch(clients, batch)
                             await self._record_results(batch, results)
                             await asyncio.sleep(DBCHECK_BATCH_DELAY)
 
@@ -1054,7 +1235,7 @@ class DuplicateManager:
     def _collect(self, qualities: List[dict], label: str, media_type: str, gid: int) -> int:
         buckets: Dict[tuple, List[dict]] = {}
         for q in qualities:
-            if not q.get("id"):
+            if not q.get("id") or q.get("is_dead"):  # a deleted file must not be the copy that stays
                 continue
             buckets.setdefault(self._db._dup_key(q), []).append(q)
         for items in buckets.values():

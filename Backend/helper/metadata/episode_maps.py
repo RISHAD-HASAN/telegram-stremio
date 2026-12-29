@@ -420,20 +420,11 @@ def _map_through_ranges(source_ep: int, range_map: dict) -> Optional[int]:
             t_start, t_end, ratio = parsed
             if ratio == 0:
                 continue
-            if ratio > 0:
-                span = 1
-                if t_end is not None:
-                    tgt_count = t_end - t_start + 1
-                    span = max(1, int(round(tgt_count / ratio)))
-                if remaining < span or t_end is None:
-                    return t_start + int(remaining * ratio)
-                remaining -= span
-            else:
-                inv = abs(ratio)
-                span = int(inv)
-                if remaining < span or t_end is None:
-                    return t_start + int(remaining / inv)
-                remaining -= span
+            # "1-24|5": 5 episodes of the source are one here. "1-12|-4": one is 4 here, of which this is the first.
+            per_target = ratio if ratio > 0 else 1 / abs(ratio)
+            if t_end is None or remaining < round((t_end - t_start + 1) * per_target):
+                return t_start + int(remaining / per_target)
+            remaining -= round((t_end - t_start + 1) * per_target)
     return None
 
 
@@ -554,6 +545,39 @@ def resolve_via_anibridge(
                 result["tmdb_id"] = int(id_)
             return result
     return None
+
+
+async def mal_video_ids(video_ids: List[str]) -> Dict[str, str]:
+    """IMDb video ids ("tt1:3:13", or "tt1" for a movie) -> MyAnimeList ones ("mal:2:1", "mal:2").
+
+    Ids that are not anime, or that the map does not know, are left out.
+    """
+    from Backend.helper.metadata.providers.cinemeta import series_ids
+
+    maps = await ensure_anibridge()
+    found: Dict[str, str] = {}
+    for video_id in video_ids:
+        imdb, _, slot = video_id.partition(":")
+        if not slot:
+            mal = next((k for k in maps.get(f"imdb_movie:{imdb}", {}) if k.startswith("mal:")), None)
+            if mal:
+                found[video_id] = mal
+            continue
+        season, _, episode = slot.partition(":")
+        if not (season.isdigit() and episode.isdigit()):
+            continue
+        tvdb, tmdb = await series_ids(imdb)
+        if not tvdb:
+            # Seasons are numbered as on TVDB. TMDB often cuts them elsewhere, so it only leads to the TVDB id.
+            same = maps.get(f"tmdb_show:{tmdb}:s1", {})
+            linked = [*same, *(k for entry in same for k in maps.get(entry, {}))]
+            tvdb = next((k.split(":")[1] for k in linked if k.startswith("tvdb_show:")), None)
+        for entry, ranges in maps.get(f"tvdb_show:{tvdb}:s{int(season)}", {}).items():
+            number = _map_through_ranges(int(episode), ranges) if entry.startswith("mal:") else None
+            if number:
+                found[video_id] = f"{entry}:{number}"
+                break
+    return found
 
 
 async def resolve_absolute_episode(

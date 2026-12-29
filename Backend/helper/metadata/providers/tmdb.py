@@ -257,7 +257,48 @@ async def details(media_type: str, item_id):
     return await cached_call(TMDB_DETAILS_CACHE, cache_key, "tmdb_details", _produce)
 
 
+def _season_episode_map(season_obj) -> dict:
+    """{episode_number: episode} from a TMDB season payload."""
+    eps = getattr(season_obj, "episodes", None) or []
+    out = {}
+    for ep in eps:
+        num = getattr(ep, "episode_number", None)
+        if num is not None:
+            out[int(num)] = ep
+    return out
+
+
+async def season_episodes(tv_id, season) -> dict:
+    """All episodes of one season in a single TMDB request (cached).
+
+    Indexing a whole season then costs one HTTP call instead of one per episode.
+    """
+    key = f"season::{tv_id}::{season}"
+
+    async def _produce():
+        if not tmdb_api_key():
+            return {}
+        try:
+            async with API_SEMAPHORE:
+                season_obj = await get_tmdb_client().season(tv_id, season).details()
+            return _season_episode_map(season_obj)
+        except TMDbAuthenticationError:
+            return {}
+        except Exception:
+            return {}
+
+    return await cached_call(EPISODE_CACHE, key, "tmdb_season", _produce)
+
+
 async def episode_details(tv_id, season, episode):
+    # Whole-season fetch first: one request serves every episode of the season.
+    try:
+        eps = await season_episodes(tv_id, season)
+        if eps and int(episode) in eps:
+            return eps[int(episode)]
+    except Exception:
+        pass
+
     key = (tv_id, season, episode)
 
     async def _produce():

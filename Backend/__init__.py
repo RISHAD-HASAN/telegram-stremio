@@ -10,8 +10,13 @@ _REQUIRED_PACKAGES = {
     "fastapi": "fastapi",
     "uvicorn": "uvicorn",
     "jinja2": "jinja2",
+    "multipart": "python-multipart",
+    "PTN": "parse-torrent-name",
+    "rapidfuzz": "RapidFuzz",
+    "themoviedb": "themoviedb",
     "httpx": "httpx",
-    "aiohttp": "aiohttp",
+    "aiofiles": "aiofiles",
+    "guessit": "guessit",
 }
 
 
@@ -48,6 +53,7 @@ StartTime = time()
 
 USE_DEFAULT_ID: str = None
 MANUAL_SESSION: dict = None
+RESTART_REQUESTED = False
 db = Database()
 
 __version__ = "5.3.5"

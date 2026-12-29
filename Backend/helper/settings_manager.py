@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 import secrets
 from typing import Any, Dict, List
 
@@ -7,6 +9,30 @@ import Backend.pyrofork.bot as botmod
 from Backend.config import Telegram
 from Backend.helper.passwords import hash_password
 from Backend.logger import LOGGER
+
+_BOT_TOKEN_RE = re.compile(r"\d{5,16}:[A-Za-z0-9_-]{20,64}")
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\ufeff\u00ad]")
+
+
+def clean_bot_token(raw) -> str:
+    """Recover the bare ``bot_id:secret`` token from a messy pasted value.
+
+    Tokens copied out of Telegram messages, notes apps or config-style lines
+    often carry invisible baggage (zero-width characters, surrounding quotes,
+    a ``BOT_TOKEN=`` label, line wraps). ``str.strip()`` removes none of that,
+    and Telegram rejects the result with ACCESS_TOKEN_INVALID even though the
+    token *looks* identical to the one shown by BotFather. Strip invisibles
+    and all whitespace, then keep only the token-shaped substring.
+    """
+    if raw is None:
+        return ""
+    s = _INVISIBLE_RE.sub("", str(raw))
+    s = re.sub(r"\s+", "", s)
+    m = _BOT_TOKEN_RE.search(s)
+    if m:
+        return m.group(0)
+    return s.strip("\"'`,.;")
+
 
 # Default values (used when nothing exists in the DB yet)
 _DEFAULTS: Dict[str, Any] = {
@@ -19,31 +45,16 @@ _DEFAULTS: Dict[str, Any] = {
     "tmdb_api": "",
     "tvdb_api": "",
     "base_url": "",
-    # Empty: the self-update is opt-in. The version check falls back to
-    # PROJECT_REPO / PROJECT_BRANCH on its own.
-    "upstream_repo": "",
-    "upstream_branch": "",
     "admin_username": "admin",
     "admin_password": "admin",
     "session_secret": "",
-    "http_proxy_url": "",
-    "cf_stream_url": "",
-    "cf_stream_secret": "",
-    "cf_stream_mode": "off",
-    "show_proxy_and_non_proxy_both": False,
-    "mediaflow_proxy": False,
-    "mediaflow_password": "",
-    "webdav_user": "",
-    "webdav_password": "",
+    # Empty: the self-update is opt-in. The version check falls back to
+    # PROJECT_REPO / PROJECT_BRANCH on its own.
     "multi_tokens": [],
     "extra_databases": [],
-    "global_search": False,
-    "global_search_channels": [],
     "anime_channels": [],
     "manual_channels": [],
     "channel_titles": {},
-    "announce_new_content": False,
-    "announcement_channel": "",
     "skip_channel": "",
     "delete_on_metadata_fail": False,
     "better_poster_enabled": False,
@@ -61,10 +72,6 @@ _DEFAULTS: Dict[str, Any] = {
     "fanart_shuffle": False,
     "fanart_shuffle_interval": 5,
     "fanart_low_res_poster": True,
-    "jellyfin_auto_sync": True,
-    "jellyfin_sync_dir": "./jellyfin_library",
-    "anilist_auto_sync": True,
-    "anilist_token": "",
 }
 
 
@@ -89,14 +96,9 @@ def _seed_from_env() -> Dict[str, Any]:
         "tmdb_api":                     Telegram.TMDB_API,
         "tvdb_api":                     getattr(Telegram, "TVDB_API", "") or "",
         "base_url":                     Telegram.BASE_URL,
-        "upstream_repo":                Telegram.UPSTREAM_REPO,
-        "upstream_branch":              Telegram.UPSTREAM_BRANCH,
         "admin_username":               Telegram.ADMIN_USERNAME,
         "admin_password":               hash_password(Telegram.ADMIN_PASSWORD),
         "session_secret":               secrets.token_hex(32),
-        "global_search_channels":       [],
-        "http_proxy_url":               Telegram.HTTP_PROXY_URL,
-        "show_proxy_and_non_proxy_both": Telegram.SHOW_PROXY_AND_NON_PROXY_BOTH,
         "multi_tokens":                 [],
         "extra_databases":              list(Telegram.DATABASE[2:]) if len(Telegram.DATABASE) > 2 else [],
     })
@@ -130,22 +132,6 @@ class Settings:
         return clean_catalog_name(self._d.get("catalog_name"))
 
     @property
-    def show_proxy_and_non_proxy_both(self) -> bool:
-        return bool(self._d["show_proxy_and_non_proxy_both"])
-
-    @property
-    def mediaflow_proxy(self) -> bool:
-        return bool(self._d.get("mediaflow_proxy", False))
-
-    @property
-    def global_search(self) -> bool:
-        return bool(self._d.get("global_search", False))
-
-    @property
-    def global_search_channels(self):
-        return list(self._d.get("global_search_channels") or [])
-
-    @property
     def anime_channels(self) -> List[str]:
         return list(self._d.get("anime_channels") or [])
 
@@ -161,16 +147,8 @@ class Settings:
         return {str(k): str(v) for k, v in raw.items() if k and v}
 
     @property
-    def announce_new_content(self) -> bool:
-        return bool(self._d.get("announce_new_content", False))
-
-    @property
     def delete_on_metadata_fail(self) -> bool:
         return bool(self._d.get("delete_on_metadata_fail", False))
-
-    @property
-    def announcement_channel(self) -> str:
-        return str(self._d.get("announcement_channel") or "").strip()
 
     @property
     def skip_channel(self) -> str:
@@ -189,58 +167,8 @@ class Settings:
     def base_url(self) -> str:
         val = str(self._d.get("base_url") or "").rstrip("/")
         if not val or "0.0.0.0" in val:
-            return "http://127.0.0.1:8000"
+            return f"http://127.0.0.1:{Telegram.PORT}"
         return val
-
-    @property
-    def upstream_repo(self) -> str:
-        return str(self._d.get("upstream_repo") or "")
-
-    @property
-    def upstream_branch(self) -> str:
-        return str(self._d.get("upstream_branch") or "")
-
-    @property
-    def admin_username(self) -> str:
-        return str(self._d.get("admin_username") or "admin")
-
-    @property
-    def admin_password(self) -> str:
-        return str(self._d.get("admin_password") or "admin")
-
-    @property
-    def session_secret(self) -> str:
-        return str(self._d.get("session_secret") or "")
-
-    @property
-    def http_proxy_url(self) -> str:
-        return str(self._d.get("http_proxy_url") or "")
-
-    @property
-    def cf_stream_url(self) -> str:
-        return str(self._d.get("cf_stream_url") or "").rstrip("/")
-
-    @property
-    def cf_stream_secret(self) -> str:
-        return str(self._d.get("cf_stream_secret") or "")
-
-    # "off", "cloudflare" (CF links only) or "both" (CF + direct links)
-    @property
-    def cf_stream_mode(self) -> str:
-        mode = str(self._d.get("cf_stream_mode") or "off")
-        return mode if mode in ("off", "cloudflare", "both") else "off"
-
-    @property
-    def mediaflow_password(self) -> str:
-        return str(self._d.get("mediaflow_password") or "")
-
-    @property
-    def webdav_user(self) -> str:
-        return str(self._d.get("webdav_user") or "").strip()
-
-    @property
-    def webdav_password(self) -> str:
-        return str(self._d.get("webdav_password") or "")
 
     @property
     def better_poster_enabled(self) -> bool:
@@ -299,20 +227,16 @@ class Settings:
         return bool(self._d.get("fanart_low_res_poster", True))
 
     @property
-    def jellyfin_auto_sync(self) -> bool:
-        return bool(self._d.get("jellyfin_auto_sync", True))
+    def admin_username(self) -> str:
+        return str(self._d.get("admin_username") or "admin")
 
     @property
-    def jellyfin_sync_dir(self) -> str:
-        return str(self._d.get("jellyfin_sync_dir") or "./jellyfin_library").strip()
+    def admin_password(self) -> str:
+        return str(self._d.get("admin_password") or "admin")
 
     @property
-    def anilist_auto_sync(self) -> bool:
-        return bool(self._d.get("anilist_auto_sync", True))
-
-    @property
-    def anilist_token(self) -> str:
-        return str(self._d.get("anilist_token") or "").strip()
+    def session_secret(self) -> str:
+        return str(self._d.get("session_secret") or "")
 
     # Integers
     @property
@@ -356,6 +280,7 @@ class SettingsManager:
         else:
             cls._current = Settings(raw)
 
+
         # Backfill & persist a session secret for installs that predate this setting,
         # otherwise a new random key would be generated every restart (logging admins out)
         if not cls._current.session_secret:
@@ -384,12 +309,12 @@ class SettingsManager:
     @staticmethod
     def _all_channel_ids(data: dict) -> set:
         ids = set()
-        for key in ("auth_channels", "global_search_channels", "manual_channels", "anime_channels"):
+        for key in ("auth_channels", "manual_channels", "anime_channels"):
             for c in (data.get(key) or []):
                 c = str(c).strip()
                 if c:
                     ids.add(c)
-        for key in ("announcement_channel", "skip_channel"):
+        for key in ("skip_channel",):
             v = str(data.get(key) or "").strip()
             if v:
                 ids.add(v)
@@ -408,6 +333,9 @@ class SettingsManager:
             stream = getattr(botmod, "StreamBot", None)
             if stream is not None:
                 clients.append(stream)
+            for c in list(getattr(botmod, "multi_clients", {}).values()):
+                if c is not None and all(c is not x for x in clients):
+                    clients.append(c)
             if botmod.Userbot is not None:
                 clients.append(botmod.Userbot)
             for cid in missing:
@@ -433,15 +361,6 @@ class SettingsManager:
         merged.update(new_values)
 
         results: Dict[str, str] = {}
-
-        # Global Search requires a Userbot session; enforce it server-side
-        if merged.get("global_search"):
-            if botmod.Userbot is None:
-                merged["global_search"] = False
-                LOGGER.warning(
-                    "SettingsManager: rejected global_search=True — no Userbot session connected."
-                )
-                results["global_search"] = "rejected — connect a Telegram session in Settings first"
 
         await cls._sync_channel_titles(merged)
 
@@ -486,29 +405,14 @@ class SettingsManager:
         new_channels = new.get("auth_channels") or []
         if old_channels != new_channels:
             results["auth_channels"] = f"{len(new_channels)} channel(s) saved"
-
-        # Proxy settings changed
-        proxy_keys = {"http_proxy_url", "show_proxy_and_non_proxy_both", "mediaflow_proxy", "mediaflow_password"}
-        if any(old.get(k) != new.get(k) for k in proxy_keys):
-            results["proxy"] = "updated — applies to next outbound request"
-
-        # Cloudflare streaming settings changed (read live per request)
-        cf_keys = {"cf_stream_url", "cf_stream_secret", "cf_stream_mode"}
-        if any(old.get(k) != new.get(k) for k in cf_keys):
-            results["cloudflare"] = "updated — new stream links use it right away"
-
-        # Bot tokens or Cloudflare settings changed: have the Worker reload them now
-        if old_tokens != new_tokens or any(old.get(k) != new.get(k) for k in cf_keys):
-            from Backend.helper.cf_stream import sync_worker_soon
-            sync_worker_soon()
+            if Telegram.LOGIN_MODE:
+                from Backend.helper.scan_manager import scan_manager
+                asyncio.create_task(scan_manager.scan_new())
+                results["auth_channels"] += ", scanning them for new files"
 
         # Admin credentials changed
         cred_keys = {"admin_username", "admin_password"}
         if any(old.get(k) != new.get(k) for k in cred_keys):
             results["admin_credentials"] = "updated — takes effect on next login"
-
-        # Global Search toggle changed (module reads current() live per call)
-        if old.get("global_search") != new.get("global_search") and "global_search" not in results:
-            results["global_search"] = "enabled" if new.get("global_search") else "disabled"
 
         return results

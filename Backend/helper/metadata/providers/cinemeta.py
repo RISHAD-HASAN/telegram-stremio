@@ -25,6 +25,7 @@ BASE_URL = "https://v3-cinemeta.strem.io"
 
 _client: Optional[httpx.AsyncClient] = None
 _client_lock = asyncio.Lock()
+failed_requests = 0  # no answer, or "busy": that does not mean the title is unknown
 
 _EMOJI_RE = re.compile(
     "["
@@ -43,6 +44,13 @@ _EMOJI_RE = re.compile(
 )
 
 
+async def reachable() -> bool:
+    try:
+        return (await (await _get_client()).get(f"{BASE_URL}/manifest.json")).status_code < 500
+    except httpx.HTTPError:
+        return False
+
+
 async def _get_client() -> httpx.AsyncClient:
     global _client
     async with _client_lock:
@@ -56,13 +64,16 @@ def _cinemeta_type(media_type: str) -> str:
 
 
 async def _fetch_json(url: str) -> Optional[Dict[str, Any]]:
+    global failed_requests
     try:
         client = await _get_client()
         resp = await client.get(url)
         if resp.status_code != 200:
+            failed_requests += resp.status_code == 429 or resp.status_code >= 500
             return None
         return resp.json()
     except Exception:
+        failed_requests += 1
         return None
 
 
@@ -128,11 +139,24 @@ async def get_detail(imdb_id: str, media_type: str) -> Optional[Dict[str, Any]]:
     }
 
 
+async def _meta_cached(imdb_id: str) -> Dict[str, Any]:
+    """Raw Cinemeta series meta, fetched once per show (not per episode)."""
+    async def _produce():
+        url = f"{BASE_URL}/meta/series/{imdb_id}.json"
+        data = await _fetch_json(url)
+        return (data or {}).get("meta") or {}
+
+    return await cached_call(IMDB_CACHE, f"cinemeta_meta::{imdb_id}", "cinemeta_meta", _produce)
+
+
+async def series_ids(imdb_id: str) -> tuple:
+    """(TVDB id, TMDB id) of a series."""
+    meta = await _meta_cached(imdb_id)
+    return meta.get("tvdb_id"), meta.get("moviedb_id")
+
+
 async def get_season(imdb_id: str, season_id, episode_id) -> Dict[str, Any]:
-    ctype = "series"
-    url = f"{BASE_URL}/meta/{ctype}/{imdb_id}.json"
-    data = await _fetch_json(url)
-    meta = (data or {}).get("meta") or {}
+    meta = await _meta_cached(imdb_id)
     videos = meta.get("videos") or []
     for v in videos:
         try:
@@ -217,7 +241,7 @@ async def cached_detail(imdb_id: str, media_type: str):
     async def _produce():
         return await get_detail(imdb_id=imdb_id, media_type=media_type)
 
-    return await cached_call(IMDB_CACHE, imdb_id, "imdb_detail", _produce)
+    return await cached_call(IMDB_CACHE, f"{imdb_id}::{media_type}", "imdb_detail", _produce)
 
 
 async def season_zero_titles(imdb_id: str) -> List[tuple]:
@@ -237,6 +261,16 @@ async def season_zero_titles(imdb_id: str) -> List[tuple]:
     return sorted(found)
 
 
+async def regular_episodes(imdb_id: str) -> List[tuple]:
+    """(season, episode, first aired, title) of every regular episode of a series, in order."""
+    detail = await cached_detail(imdb_id, "tvSeries") or {}
+    return sorted(
+        (int(v["season"]), int(v.get("episode") or v.get("number") or 0), str(v.get("released") or "")[:10],
+         str(v.get("name") or v.get("title") or ""))
+        for v in detail.get("videos") or [] if v.get("season")
+    )
+
+
 async def cached_season(imdb_id: str, season, episode):
     key = f"{imdb_id}::{season}::{episode}"
 
@@ -250,7 +284,7 @@ def build_movie_payload(imdb: dict, imdb_id: str, title: str, quality, encoded_s
     images = format_imdb_images(imdb_id)
     display = imdb.get("title", title) or title or ""
     payload = {
-        "tmdb_id": imdb.get("moviedb_id") or (imdb_id.replace("tt", "") if imdb_id else None),
+        "tmdb_id": imdb.get("moviedb_id") or None,  # ensure_media_ids makes a local one
         "imdb_id": imdb_id,
         "title": display,
         "title_english": display,
@@ -274,7 +308,7 @@ def build_tv_payload(imdb, ep, imdb_id, title, season, episode, quality, encoded
     images = format_imdb_images(imdb_id)
     display = imdb.get("title", title) or title or ""
     payload = {
-        "tmdb_id": imdb.get("moviedb_id") or (imdb_id.replace("tt", "") if imdb_id else None),
+        "tmdb_id": imdb.get("moviedb_id") or None,  # ensure_media_ids makes a local one
         "imdb_id": imdb_id,
         "title": display,
         "title_english": display,

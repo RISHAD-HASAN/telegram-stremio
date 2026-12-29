@@ -3,11 +3,12 @@ import asyncio
 from pyrogram.errors import FloodWait
 
 from Backend.helper.encrypt import decode_string
-from Backend.helper.pyro import is_media
+from Backend.helper.pyro import is_media, read_messages
 from Backend.logger import LOGGER
+import Backend.pyrofork.bot as botmod
 from Backend.pyrofork.bot import multi_clients
 
-ALIVE, DEAD, UNKNOWN = "alive", "dead", "unknown"
+BATCH_SIZE = 200
 
 
 # Background task that periodically flags dead Telegram links
@@ -39,110 +40,79 @@ class DeadLinkChecker:
             await asyncio.sleep(self.check_interval_seconds)
 
     async def _scan_all_media(self):
-        if not multi_clients:
-            LOGGER.warning("No bot clients available for Dead Link Checker.")
+        clients = list(multi_clients.values())
+        if botmod.Userbot is not None and all(botmod.Userbot is not c for c in clients):
+            clients.append(botmod.Userbot)
+
+        if not clients:
+            LOGGER.warning("No Telegram clients available for Dead Link Checker.")
             return
 
-        clients = list(multi_clients.values())
-
         for i in range(1, self.db.current_db_index + 1):
-            active_db = self.db.dbs[f"storage_{i}"]
+            for kind in ("movie", "tv"):
+                try:
+                    await self._scan_titles(clients, kind, i)
+                except Exception as e:
+                    LOGGER.error(f"Error scanning {kind} titles in DB {i}: {e}")
 
-            # Movies (snapshot ids first so no cursor stays open during the slow Telegram checks)
-            try:
-                movie_ids = [d["_id"] for d in await active_db["movie"].find(
-                    {"telegram": {"$exists": True, "$not": {"$size": 0}}, "telegram.is_dead": {"$ne": True}},
-                    {"_id": 1},
-                ).to_list(None)]
-                for movie_id in movie_ids:
-                    movie = await active_db["movie"].find_one({"_id": movie_id})
-                    if not movie:
-                        continue
-                    tmdb_id = movie.get("tmdb_id")
-                    for quality in movie.get("telegram", []):
-                        if quality.get("is_dead"):
-                            continue
-                        status = await self._check_file_alive(clients, quality.get("id"))
-                        if status == DEAD:
-                            LOGGER.warning(f"Found dead link for Movie {tmdb_id} (Quality: {quality.get('quality')})")
-                            await self.db.flag_dead_link("movie", tmdb_id, i, quality.get("id"))
-                        await asyncio.sleep(0.5)
-            except Exception as e:
-                LOGGER.error(f"Error scanning movies in DB {i}: {e}")
+    async def _scan_titles(self, clients, kind: str, db_index: int):
+        files = []  # (TMDB id, file, its Telegram messages)
+        async for title in self.db.dbs[f"storage_{db_index}"][kind].find({}):
+            episodes = [e for s in title.get("seasons") or [] for e in s.get("episodes") or []]
+            for file in [f for holder in (title, *episodes) for f in holder.get("telegram") or []]:
+                if not file.get("is_dead"):
+                    files.append((title.get("tmdb_id"), file, await self._messages_of(file.get("id"))))
 
-            # TV Shows (snapshot ids first, then re-read each doc with a short query)
-            try:
-                tv_ids = [d["_id"] for d in await active_db["tv"].find(
-                    {"seasons.episodes.telegram": {"$exists": True, "$not": {"$size": 0}}, "seasons.episodes.telegram.is_dead": {"$ne": True}},
-                    {"_id": 1},
-                ).to_list(None)]
-                for tv_id in tv_ids:
-                    tv = await active_db["tv"].find_one({"_id": tv_id})
-                    if not tv:
-                        continue
-                    tmdb_id = tv.get("tmdb_id")
-                    for season in tv.get("seasons", []):
-                        for ep in season.get("episodes", []):
-                            for quality in ep.get("telegram", []):
-                                if quality.get("is_dead"):
-                                    continue
-                                status = await self._check_file_alive(clients, quality.get("id"))
-                                if status == DEAD:
-                                    LOGGER.warning(f"Found dead link for TV {tmdb_id} S{season.get('season_number')}E{ep.get('episode_number')} (Quality: {quality.get('quality')})")
-                                    await self.db.flag_dead_link("tv", tmdb_id, i, quality.get("id"))
-                                await asyncio.sleep(0.5)
-            except Exception as e:
-                LOGGER.error(f"Error scanning TV shows in DB {i}: {e}")
+        dead = await self._dead_messages(clients, {m for *_, messages in files for m in messages})
+        for tmdb_id, file, messages in files:
+            if dead.intersection(messages):  # a split file needs every part
+                LOGGER.warning(f"Found dead link for {kind} {tmdb_id}: {file.get('name')}")
+                await self.db.flag_dead_link(kind, tmdb_id, db_index, file.get("id"))
 
-    async def _check_file_alive(self, clients, quality_id: str) -> str:
+    # The (chat id, message id) pairs a file consists of
+    async def _messages_of(self, file_id: str) -> list:
         try:
-            decoded = await decode_string(quality_id)
+            decoded = await decode_string(file_id)
+            return [(int(p["chat_id"]), int(p["msg_id"])) for p in decoded.get("parts") or [decoded]]
         except Exception as e:
-            LOGGER.error(f"Link checker failed to decode {quality_id}: {e}")
-            return UNKNOWN
-        if not decoded:
-            return UNKNOWN
+            LOGGER.error(f"Link checker failed to decode {file_id}: {e}")
+            return []
 
-        # Split file: every part must be alive; one confirmed-dead part kills the link
-        if "parts" in decoded:
-            parts = decoded.get("parts") or []
-            if not parts:
-                return UNKNOWN
-            saw_unknown = False
-            for part in parts:
-                status = await self._check_message_status(clients, part.get("chat_id"), part.get("msg_id"))
-                if status == DEAD:
-                    return DEAD
-                if status == UNKNOWN:
-                    saw_unknown = True
-            return UNKNOWN if saw_unknown else ALIVE
+    # Those that are gone. A message counts as gone when a client can read its chat and no client finds a file in it.
+    async def _dead_messages(self, clients, messages: set) -> set:
+        chats: dict = {}
+        for chat, message_id in sorted(messages):
+            chats.setdefault(chat, []).append(message_id)
 
-        # Single file
-        if "chat_id" not in decoded or "msg_id" not in decoded:
-            return UNKNOWN
-        return await self._check_message_status(clients, decoded["chat_id"], decoded["msg_id"])
+        dead = set()
+        locks = [asyncio.Lock() for _ in clients]
 
-    async def _check_message_status(self, clients, chat_id, msg_id) -> str:
-        if chat_id is None or msg_id is None:
-            return UNKNOWN
+        async def check(number: int, chat: int, missing: list):
+            readable = False
+            first = number % len(clients)  # the clients share the batches
+            for i in [*range(first, len(clients)), *range(first)]:
+                async with locks[i]:
+                    try:
+                        missing = await self._missing(clients[i], int(f"-100{chat}"), missing)
+                        readable = True
+                        await asyncio.sleep(1)
+                    except FloodWait as e:
+                        await asyncio.sleep(getattr(e, "value", 5) + 1)
+                    except Exception:
+                        continue
+                if not missing:
+                    break
+            if readable:
+                dead.update((chat, m) for m in missing)
 
-        chat_id = int(f"-100{chat_id}")
-        msg_id = int(msg_id)
-        confirmed_dead = False
-        for client in clients:
-            try:
-                message = await client.get_messages(chat_id, msg_id)
-            except FloodWait as e:
-                await asyncio.sleep(getattr(e, "value", 5) + 1)
-                continue
-            except Exception:
-                continue
+        batches = [(chat, ids[start:start + BATCH_SIZE]) for chat, ids in chats.items() for start in range(0, len(ids), BATCH_SIZE)]
+        await asyncio.gather(*(check(number, *batch) for number, batch in enumerate(batches)))
+        return dead
 
-            if message is None or message.empty:
-                confirmed_dead = True
-                continue
-            if is_media(message):
-                return ALIVE
-            confirmed_dead = True
-
-        return DEAD if confirmed_dead else UNKNOWN
+    async def _missing(self, client, chat_id: int, ids: list) -> list:
+        found = {m.id for m in await read_messages(client, chat_id, ids) if is_media(m)}
+        missing = [i for i in ids if i not in found]
+        if missing and not client.me.is_bot:  # the history of a chat can hide old messages that still open
+            found = {m.id for m in await client.get_messages(chat_id, missing, replies=0) if is_media(m)}
+            missing = [i for i in missing if i not in found]
+        return missing

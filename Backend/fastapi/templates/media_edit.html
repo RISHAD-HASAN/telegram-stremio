@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}{{ media_details.title if media_details else "Edit" }} - Telegram Stremio{% endblock %}
+{% block meta_description %}Edit titles, artwork, streams and subtitles for a library item.{% endblock %}
 
 {% block content %}
 <style>
@@ -17,7 +18,7 @@
 
   .field-label { display: block; font-size: .72rem; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; margin-bottom: .45rem; color: var(--text-sec); }
 
-  .field-input, .field-textarea { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .75rem 1rem; outline: none; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+  .field-input, .field-textarea { width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); color: var(--text); padding: .75rem 1rem; transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
 
   [data-sub-row] .sub-url { min-width: 0; }
   @media (min-width: 640px) {
@@ -26,30 +27,31 @@
 
   .field-input::placeholder,
   .field-textarea::placeholder {
-    color: color-mix(in srgb, var(--text-sec) 85%, transparent);
+    color: var(--text-sec);
   }
 
   .field-input:focus, .field-textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
 
-  .hero-wrap { position: relative; overflow: hidden; isolation: isolate; background: #0e0e0d; color: #f3f1ec; min-height: 280px; }
+  .hero-wrap { position: relative; overflow: hidden; isolation: isolate; background: var(--bg); color: var(--text); min-height: 280px; }
   .hero-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 25%; opacity: .7; }
-  .hero-gradient { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(14,14,13,.94) 0%, rgba(14,14,13,.72) 42%, rgba(14,14,13,.2) 100%), linear-gradient(0deg, rgba(14,14,13,.9) 0%, transparent 55%); }
+  .hero-gradient { position: absolute; inset: 0; background: linear-gradient(90deg, rgb(var(--bg-rgb) / .94) 0%, rgb(var(--bg-rgb) / .78) 38%, rgb(var(--bg-rgb) / .38) 68%, rgb(var(--bg-rgb) / .12) 100%), linear-gradient(0deg, rgb(var(--bg-rgb) / .88) 0%, rgb(var(--bg-rgb) / .35) 45%, rgb(var(--bg-rgb) / .08) 75%, transparent 100%); }
+  .hero-gradient::after { content: ""; position: absolute; inset: 0; opacity: .05; pointer-events: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E"); } /* fine noise dithers the gradient --- no banding */
   .hero-body { position: relative; z-index: 1; display: flex; align-items: flex-end; gap: 1.75rem; padding: 2rem; }
-  .hero-poster { width: 168px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 14px; flex-shrink: 0; background: #232321; box-shadow: 0 12px 32px rgba(0,0,0,.45); }
+  .hero-poster { width: 168px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 14px; flex-shrink: 0; background: var(--card-high); box-shadow: 0 12px 32px rgb(var(--shadow-rgb) / .45); }
   .hero-info { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: .9rem; }
-  .hero-logo { display: block; max-width: min(100%, 380px); max-height: 110px; object-fit: contain; object-position: left bottom; filter: drop-shadow(0 2px 10px rgba(0,0,0,.55)); animation: logo-in .4s var(--ease); }
+  .hero-logo { display: block; max-width: min(100%, 380px); max-height: 110px; object-fit: contain; object-position: left bottom; filter: drop-shadow(0 2px 10px rgb(var(--shadow-rgb) / .55)); animation: logo-in .4s var(--ease); }
   @keyframes logo-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .hero-title { font-size: clamp(1.6rem, 3.6vw, 2.4rem); font-weight: 600; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; overflow-wrap: anywhere; }
-  .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; font-size: .92rem; color: rgba(243,241,236,.78); }
-  .hero-meta > span + span::before { content: "·"; margin-right: .9rem; color: rgba(243,241,236,.45); }
-  .hero-rating { color: #f5c451; font-weight: 500; }
+  .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem; font-size: .92rem; color: rgb(var(--text-rgb) / .82); font-variant-numeric: tabular-nums slashed-zero; }
+  .hero-meta > span + span::before { content: "·"; margin-right: .9rem; color: rgb(var(--text-rgb) / .5); }
+  .hero-rating { color: var(--warn); font-weight: 500; }
   .hero-rating i { font-size: .78rem; }
   .hero-genres { display: flex; flex-wrap: wrap; gap: .4rem; }
-  .hero-chip { padding: .2rem .7rem; border-radius: 9999px; font-size: .8rem; color: #f3f1ec; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.16); }
+  .hero-chip { padding: .2rem .7rem; border-radius: 9999px; font-size: .8rem; color: var(--text); background: color-mix(in srgb, var(--text) 10%, transparent); border: 1px solid color-mix(in srgb, var(--text) 18%, transparent); }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
   @media (max-width: 767.98px) {
     .hero-body { flex-direction: column; align-items: center; text-align: center; padding: 1.5rem 1.25rem; gap: 1.25rem; }
-    .hero-gradient { background: linear-gradient(0deg, rgba(14,14,13,.96) 0%, rgba(14,14,13,.7) 55%, rgba(14,14,13,.35) 100%); }
+    .hero-gradient { background: linear-gradient(0deg, rgb(var(--bg-rgb) / .96) 0%, rgb(var(--bg-rgb) / .82) 42%, rgb(var(--bg-rgb) / .45) 72%, rgb(var(--bg-rgb) / .18) 100%); }
     .hero-poster { width: 132px; }
     .hero-info { align-items: center; }
     .hero-logo { max-height: 80px; object-position: center; }
@@ -121,7 +123,7 @@
 
   .season-tabs { display: flex; gap: .4rem; overflow-x: auto; scrollbar-width: none; margin: 0 0 1rem; padding-bottom: 2px; }
   .season-tabs::-webkit-scrollbar { display: none; }
-  .season-tab { flex-shrink: 0; padding: .45rem .95rem; border-radius: 9999px; border: 1px solid var(--border); background: transparent; color: var(--text-sec); font-size: .86rem; cursor: pointer; white-space: nowrap; transition: all .15s var(--ease); }
+  .season-tab { flex-shrink: 0; padding: .45rem .95rem; border-radius: 9999px; border: 1px solid var(--border); background: transparent; color: var(--text-sec); font-size: .86rem; cursor: pointer; white-space: nowrap; transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease); }
   .season-tab span { margin-left: .35rem; font-size: .76rem; opacity: .7; }
   .season-tab:hover { color: var(--text); }
   .season-tab[aria-selected="true"] { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 50%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, transparent); }
@@ -132,7 +134,7 @@
   .ep { padding: 1rem 0; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
   .ep:last-child { border-bottom: 0; padding-bottom: 0; }
   .ep-top { display: flex; gap: 1rem; min-width: 0; }
-  .ep-thumb { position: relative; flex-shrink: 0; width: 176px; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: linear-gradient(135deg, var(--card-high), var(--bg)); }
+  .ep-thumb { position: relative; flex-shrink: 0; width: 176px; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden; background: linear-gradient(135deg, var(--card-high) 0%, color-mix(in srgb, var(--card-high) 55%, var(--bg)) 55%, var(--bg) 100%); }
   .ep-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .ep-fallback { position: absolute; inset: 0; display: grid; place-items: center; font-size: 1.35rem; font-weight: 600; letter-spacing: -.02em; color: var(--text-sec); }
   .ep-num { position: absolute; left: 6px; bottom: 6px; min-width: 22px; padding: 1px 7px; border-radius: 99px; font-size: .7rem; text-align: center; color: #fff; background: rgba(0,0,0,.72); }
@@ -140,7 +142,7 @@
   .ep-info { min-width: 0; flex: 1; }
   .ep-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: .5rem; }
   .ep-title { font-weight: 500; line-height: 1.3; padding-top: .15rem; overflow-wrap: anywhere; }
-  .ep-meta { font-size: .8rem; color: var(--text-sec); margin-top: .15rem; font-variant-numeric: tabular-nums; }
+  .ep-meta { font-size: .8rem; color: var(--text-sec); margin-top: .15rem; font-variant-numeric: tabular-nums slashed-zero; }
   .ep-overview { font-size: .85rem; color: var(--text-sec); margin-top: .4rem; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .content-empty { text-align: center; padding: 2.5rem 1rem; color: var(--text-sec); font-size: .92rem; }
   .content-empty i { display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto .75rem; border-radius: 99px; background: var(--card-high); }
@@ -189,7 +191,7 @@
   @media (max-width: 640px) {
     .btn-ui { width: 100%; }
     .speed-modal-shell {
-      width: calc(100vw - 0.75rem);
+      width: calc(100% - 0.75rem);
       max-height: calc(100dvh - 0.75rem);
       border-radius: 1.25rem;
     }
@@ -256,13 +258,13 @@
     <div class="glass-card rounded-3xl overflow-hidden mb-6">
         <div class="hero-wrap">
             {% if media_details.backdrop %}
-            <img src="{{ cover_url(media_details.backdrop) }}" alt="" class="hero-backdrop" decoding="async" onerror="this.remove()">
+            <img src="{{ cover_url(media_details.backdrop) }}" alt="" width="1600" height="900" class="hero-backdrop" decoding="async" onerror="this.remove()">
             {% endif %}
             <div class="hero-gradient"></div>
 
             <div class="hero-body">
                 <img src="{{ cover_url(media_details.poster) or '/static/placeholder.svg' }}" alt="{{ media_details.title }} poster"
-                     class="hero-poster" onerror="this.onerror=null;this.src='/static/placeholder.svg'">
+                     width="168" height="252" class="hero-poster" onerror="this.onerror=null;this.src='/static/placeholder.svg'">
 
                 <div class="hero-info">
                     {% if media_details.logo %}
@@ -306,7 +308,6 @@
         <button type="button" class="edit-tab active" data-tab="details" onclick="switchEditTab('details')"><i class="fa-solid fa-pen"></i> <span>Details</span></button>
         <button type="button" class="edit-tab" data-tab="content" onclick="switchEditTab('content')"><i class="fa-solid fa-film"></i> <span>Content</span></button>
         <button type="button" class="edit-tab" data-tab="subtitles" onclick="switchEditTab('subtitles')"><i class="fa-solid fa-closed-captioning"></i> <span>Subtitles</span></button>
-        <button type="button" class="edit-tab" data-tab="catalog" onclick="switchEditTab('catalog')"><i class="fa-solid fa-layer-group"></i> <span>Catalog</span></button>
         <button type="button" class="edit-tab" data-tab="rescan" onclick="switchEditTab('rescan')"><i class="fa-solid fa-rotate"></i> <span>Rescan</span></button>
     </div>
     {% endif %}
@@ -342,7 +343,7 @@
 
         <div id="rescan-preview" class="hidden mt-5 rounded-3xl border border-hairline bg-surface p-4 sm:p-5">
             <div class="flex items-start gap-4">
-                <img id="rescan-preview-poster" src="/static/placeholder.svg" alt="Selected poster" class="match-thumb">
+                <img id="rescan-preview-poster" src="/static/placeholder.svg" alt="Selected poster" class="match-thumb" width="72" height="108">
                 <div class="min-w-0 flex-1">
                     <h4 id="rescan-preview-title" class="text-text font-semibold text-lg"></h4>
                     <p id="rescan-preview-subtitle" class="muted text-sm mt-1"></p>
@@ -359,59 +360,10 @@
             </div>
         </div>
 
-        <div class="mt-8 pt-6 border-t border-hairline">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                <div>
-                    <h4 class="font-semibold text-text text-base">AniList &amp; MyAnimeList enrichment</h4>
-                    <p class="muted text-xs sm:text-sm mt-1">Sync official anime scores, animation studio (e.g. MAPPA, Madhouse), airing status, and romaji/native titles.</p>
-                </div>
-                <button type="button" id="anilist-sync-btn" onclick="syncAniList()" class="btn-ui btn-ghost shrink-0">
-                    <i class="fa-solid fa-rotate"></i> Sync AniList scores
-                </button>
-            </div>
-            <div id="anilist-sync-status" class="muted text-xs mt-2 hidden"></div>
-        </div>
     </div>
     {% endif %}
 
 
-    {% if media_details %}
-    <div class="glass-card edit-panel hidden rounded-3xl p-5 sm:p-6 lg:p-8 mb-6 sm:mb-8" data-panel="catalog">
-        <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3 mb-5 sm:mb-6">
-            <div>
-                <h3 class="section-title text-xl sm:text-2xl">Custom Catalog</h3>
-                <p class="muted mt-1 text-sm sm:text-base">Add this title directly into any custom Stremio catalog.</p>
-            </div>
-            <a href="/catalogs" class="btn-ui btn-ghost">Manage Catalogs</a>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-[1fr_auto_auto] gap-3">
-            <select id="custom-catalog-select" class="field-input">
-                <option value="">Loading catalogs...</option>
-            </select>
-            <button type="button" onclick="addCurrentMediaToCatalog()" class="btn-ui btn-primary">
-                <i class="fa-solid fa-plus"></i> Add to Catalog
-            </button>
-            <button type="button" onclick="removeCurrentMediaFromCatalog()" class="btn-ui btn-danger">
-                Remove
-            </button>
-        </div>
-        <div id="media-in-catalogs" class="flex flex-wrap gap-2 mt-3"></div>
-        <p id="custom-catalog-status" class="muted text-sm mt-3">Add this title to a catalog, then choose who can see it below.</p>
-
-        <div class="mt-5 pt-5" style="border-top:1px solid color-mix(in srgb, var(--border) 85%, transparent)">
-            <label class="field-label">Shown in the add-on?</label>
-            <div class="flex flex-col sm:flex-row sm:items-center gap-3">
-                <select id="media-visibility" class="field-input">
-                    <option value="public">Visible in the add-on</option>
-                    <option value="owner">Hidden from the add-on</option>
-                </select>
-                <button type="button" onclick="applyMediaVisibility()" class="btn-ui btn-primary sm:w-auto shrink-0">Apply</button>
-            </div>
-            <p class="muted text-xs mt-3">This overrides the catalog's own setting for this title. A hidden title still plays from a playlist or WebDAV.</p>
-        </div>
-    </div>
-    {% endif %}
 
     <style>
         .me-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .3rem .7rem; border-radius: 9999px; font-size: .75rem; font-weight: 600; border: 1px solid var(--border); max-width: 100%; }
@@ -512,7 +464,6 @@
                    title="Download the full M3U playlist for MPV, VLC, etc.">
                     <i class="fa-solid fa-file-arrow-down"></i> M3U playlist
                 </a>
-                <span id="franchise-links" class="contents"></span>
                 <button type="button" onclick="openAddStream()" class="btn-ui btn-ghost">
                     <i class="fa-solid fa-plus"></i> {{ 'Add episode or file' if media_type == 'tv' else 'Add file' }}
                 </button>
@@ -571,7 +522,7 @@
                             <div class="ep-thumb">
                                 <span class="ep-fallback">E{{ episode.episode_number }}</span>
                                 {% if episode.episode_backdrop %}
-                                <img src="{{ cover_url(episode.episode_backdrop) }}" alt="" loading="lazy" decoding="async" onerror="this.remove()">
+                                <img src="{{ cover_url(episode.episode_backdrop) }}" alt="" width="320" height="180" loading="lazy" decoding="async" onerror="this.remove()">
                                 {% endif %}
                                 <span class="ep-num">{{ episode.episode_number }}</span>
                             </div>
@@ -688,7 +639,7 @@
             <div class="flex items-start sm:items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-hairline bg-surface">
                 <div class="min-w-0">
                     <h2 class="text-base sm:text-xl font-semibold text-text leading-tight"><i class="fa-solid fa-gauge-high"></i> DC Speed Test</h2>
-                    <p id="st-label" class="text-[11px] sm:text-sm text-text-secondary mt-1 break-all"></p>
+                    <p id="st-label" class="text-xs sm:text-sm text-text-secondary mt-1 break-all"></p>
                 </div>
                 <button onclick="closeSpeedTest()" class="icon-btn shrink-0" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
             </div>
@@ -719,7 +670,7 @@
                     <p id="st-summary" class="text-xs text-text-secondary mt-3 text-center sm:text-right"></p>
                 </div>
 
-                <div id="st-error" class="hidden mt-2 rounded-2xl border border-red-500/25 bg-red-500/10 px-4 py-3 text-sm text-red-200"></div>
+                <div id="st-error" class="hidden mt-2 rounded-2xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger" role="alert"></div>
             </div>
 
             <div class="st-actions flex flex-row justify-end gap-3 px-4 sm:px-6 py-3 sm:py-4 border-t border-hairline bg-surface">
@@ -739,14 +690,14 @@
         width: 100%; border-radius: 0.85rem;
         border: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
         background: color-mix(in srgb, var(--bg) 78%, transparent);
-        color: var(--text); padding: 0.7rem 0.9rem; font-size: 0.9rem; outline: none;
+        color: var(--text); padding: 0.7rem 0.9rem; font-size: 0.9rem;
     }
     #add-stream-modal .as-input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent); }
     #add-stream-modal .as-label { display:block; font-size:0.72rem; font-weight: 600; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-sec); margin-bottom:0.35rem; }
     #add-stream-modal .as-btn { display:inline-flex; align-items:center; justify-content:center; gap:0.4rem; border-radius:0.85rem; padding:0.7rem 1.1rem; font-weight: 600; font-size:0.88rem; border:1px solid transparent; cursor:pointer; white-space:nowrap; transition:filter .15s ease; }
     #add-stream-modal .as-btn:hover { filter: brightness(1.06); }
     #add-stream-modal .as-btn-ghost { background: color-mix(in srgb, var(--bg) 74%, transparent); color: var(--text); border-color: color-mix(in srgb, var(--border) 95%, transparent); }
-    #add-stream-modal .as-btn-success { background: var(--ok); color:#fff; }
+    #add-stream-modal .as-btn-success { background: var(--ok); color: var(--on-primary); }
 </style>
 
 <div id="add-stream-modal" class="fixed inset-0 z-50 hidden" aria-modal="true" role="dialog">
@@ -967,7 +918,7 @@
                         <img
                             src="${item.poster || '/static/placeholder.svg'}"
                             alt="${escapeHtml(item.title || 'Poster')}"
-                            class="match-thumb"
+                            class="match-thumb" width="72" height="108"
                             onerror="this.src='/static/placeholder.svg'"
                         >
                         <div class="min-w-0 flex-1">
@@ -1252,219 +1203,16 @@
     const CURRENT_DB_INDEX = Number("{{ db_index }}");
     const CURRENT_MEDIA_TYPE = "{{ media_type }}";
 
-    async function loadMediaVisibility() {
-        try {
-            const params = new URLSearchParams({
-                tmdb_id: String(CURRENT_TMDB_ID),
-                db_index: String(CURRENT_DB_INDEX),
-                media_type: CURRENT_MEDIA_TYPE
-            });
-            const res = await fetch(`/api/custom-catalogs/media-visibility?${params}`);
-            const data = await res.json().catch(() => ({}));
-            const vis = data.visibility || {};
-            const mode = vis.visibility || 'public';
-            const sel = document.getElementById('media-visibility');
-            if (sel) sel.value = mode;
-        } catch (e) {}
-    }
 
-    async function applyMediaVisibility() {
-        const visibility = document.getElementById('media-visibility').value;
-        try {
-            const res = await fetch('/api/custom-catalogs/media-visibility', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    tmdb_id: CURRENT_TMDB_ID,
-                    db_index: CURRENT_DB_INDEX,
-                    media_type: CURRENT_MEDIA_TYPE,
-                    visibility
-                })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || 'Failed to update visibility');
-            showSuccessMessage(data.message || 'Visibility updated.');
-        } catch (e) {
-            showErrorMessage(e.message || 'Failed to update visibility.');
-        }
-    }
 
-    function setCatalogStatus(message, type = 'info') {
-        const status = document.getElementById('custom-catalog-status');
-        if (!status) return;
-        status.textContent = message;
-        status.classList.remove('text-emerald-300', 'text-rose-300', 'text-amber-300');
-        if (type === 'success') status.classList.add('text-emerald-300');
-        if (type === 'error') status.classList.add('text-rose-300');
-        if (type === 'warn') status.classList.add('text-amber-300');
-    }
 
-    //----- Rank a catalog for default selection: hidden (3) > custom (2) > auto (1)
-    function catalogRank(c) {
-        const hidden = (c.visibility === 'owner') || (c.visible === false);
-        if (hidden) return 3;
-        if (!c.auto) return 2;
-        return 1;
-    }
 
-    //----- Show which catalogs this title currently belongs to
-    function renderMediaInCatalogs(catalogs) {
-        const box = document.getElementById('media-in-catalogs');
-        if (!box) return;
-        const inList = (catalogs || []).filter(c => c.contains_current);
-        if (!inList.length) {
-            box.innerHTML = '<span class="me-chip me-chip-empty">Not in any catalog yet</span>';
-            return;
-        }
-        inList.sort((a, b) => catalogRank(b) - catalogRank(a));
-        box.innerHTML = inList.map(c => {
-            const hidden = (c.visibility === 'owner') || (c.visible === false);
-            const kind = c.auto ? 'auto' : (hidden ? 'hidden' : 'custom');
-            const icon = c.auto ? '<i class="fa-solid fa-wand-magic-sparkles"></i>' : (hidden ? '<i class="fa-solid fa-lock"></i>' : '<i class="fa-solid fa-bullseye"></i>');
-            const label = c.auto ? 'Auto' : (hidden ? 'Hidden' : 'Custom');
-            const excl = c.exclusive ? ' · <i class="fa-solid fa-lock"></i>' : '';
-            return `<span class="me-chip me-chip-${kind}" title="${escapeHtml(label)} catalog">${icon} ${escapeHtml(c.name)}${excl}</span>`;
-        }).join('');
-    }
 
-    async function loadMediaCatalogDropdown(selectedCatalogId = '') {
-        const select = document.getElementById('custom-catalog-select');
-        if (!select) return;
 
-        select.disabled = true;
-        select.innerHTML = '<option value="">Loading catalogs...</option>';
-        setCatalogStatus('Loading custom catalogs...');
 
-        try {
-            const params = new URLSearchParams({
-                tmdb_id: String(CURRENT_TMDB_ID),
-                db_index: String(CURRENT_DB_INDEX),
-                media_type: CURRENT_MEDIA_TYPE
-            });
-            const res = await fetch(`/api/custom-catalogs?${params.toString()}`);
-            const data = await res.json().catch(() => ({}));
 
-            if (!res.ok) {
-                throw new Error(data.detail || 'Failed to load catalogs');
-            }
-
-            const catalogs = data.catalogs || [];
-            if (!catalogs.length) {
-                select.innerHTML = '<option value="">No custom catalog found</option>';
-                setCatalogStatus('Create a catalog first from Manage Catalogs.', 'warn');
-                return;
-            }
-
-            select.innerHTML = catalogs.map(catalog => {
-                const visibility = catalog.visible ? 'Visible' : 'Hidden';
-                const added = catalog.contains_current ? ' · Added' : '';
-                return `<option value="${escapeHtml(catalog._id)}" data-visible="${catalog.visible ? '1' : '0'}" data-added="${catalog.contains_current ? '1' : '0'}">${escapeHtml(catalog.name)} (${visibility}${added})</option>`;
-            }).join('');
-
-            renderMediaInCatalogs(catalogs);
-
-            //----- Pre-select the catalog this title lives in: hidden > custom > auto
-            const containing = catalogs.filter(c => c.contains_current);
-            const priority = [...containing].sort((a, b) => catalogRank(b) - catalogRank(a))[0];
-            if (selectedCatalogId && catalogs.some(c => c._id === selectedCatalogId)) {
-                select.value = selectedCatalogId;
-            } else if (priority) {
-                select.value = priority._id;
-            }
-
-            select.disabled = false;
-            updateCatalogDropdownStatus();
-        } catch (error) {
-            select.innerHTML = '<option value="">Failed to load catalogs</option>';
-            setCatalogStatus(error.message || 'Failed to load custom catalogs.', 'error');
-            showToast(error.message || 'Failed to load custom catalogs', 'error', 'Error');
-        }
-    }
-
-    function updateCatalogDropdownStatus() {
-        const select = document.getElementById('custom-catalog-select');
-        if (!select || !select.value) return;
-
-        const option = select.options[select.selectedIndex];
-        const isVisible = option?.dataset.visible === '1';
-        const isAdded = option?.dataset.added === '1';
-
-        if (isAdded) {
-            setCatalogStatus(`This title is already added to ${option.textContent.replace(' · Added', '')}.`, 'success');
-        } else if (!isVisible) {
-            setCatalogStatus('This catalog is hidden from Stremio main catalog screen, but you can still manage it here.', 'warn');
-        } else {
-            setCatalogStatus('This visible catalog will appear in Stremio main catalog screen.', 'info');
-        }
-    }
-
-    async function addCurrentMediaToCatalog() {
-        const select = document.getElementById('custom-catalog-select');
-        const catalogId = select?.value;
-        if (!catalogId) {
-            showToast('Please select a catalog first.', 'error', 'Error');
-            return;
-        }
-
-        try {
-            const res = await fetch(`/api/custom-catalogs/${catalogId}/items`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    tmdb_id: CURRENT_TMDB_ID,
-                    db_index: CURRENT_DB_INDEX,
-                    media_type: CURRENT_MEDIA_TYPE
-                })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || 'Failed to add title to catalog');
-
-            let msg = data.message || 'Added to catalog.';
-            if (data.visibility_synced) {
-                await loadMediaVisibility();
-                msg += data.visibility_synced === 'owner'
-                    ? ' Title is now Owner only.'
-                    : ' Title is now limited to specific users.';
-            }
-            showToast(msg, 'success', 'Success');
-            await loadMediaCatalogDropdown(catalogId);
-        } catch (error) {
-            showToast(error.message || 'Failed to add title to catalog', 'error', 'Error');
-            setCatalogStatus(error.message || 'Failed to add title to catalog.', 'error');
-        }
-    }
-
-    async function removeCurrentMediaFromCatalog() {
-        const select = document.getElementById('custom-catalog-select');
-        const catalogId = select?.value;
-        if (!catalogId) {
-            showToast('Please select a catalog first.', 'error', 'Error');
-            return;
-        }
-
-        try {
-            const params = new URLSearchParams({
-                tmdb_id: String(CURRENT_TMDB_ID),
-                db_index: String(CURRENT_DB_INDEX),
-                media_type: CURRENT_MEDIA_TYPE
-            });
-            const res = await fetch(`/api/custom-catalogs/${catalogId}/items?${params.toString()}`, {method: 'DELETE'});
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || 'Failed to remove title from catalog');
-
-            showToast(data.message || 'Removed from catalog.', data.removed === false ? 'info' : 'success', 'Done');
-            await loadMediaCatalogDropdown(catalogId);
-        } catch (error) {
-            showToast(error.message || 'Failed to remove title from catalog', 'error', 'Error');
-            setCatalogStatus(error.message || 'Failed to remove title from catalog.', 'error');
-        }
-    }
 
     document.addEventListener('DOMContentLoaded', () => {
-        const select = document.getElementById('custom-catalog-select');
-        if (select) select.addEventListener('change', updateCatalogDropdownStatus);
-        loadMediaCatalogDropdown();
-        loadMediaVisibility();
         document.querySelectorAll('.season-content').forEach((content, index) => {
             if (index > 0) {
                 content.classList.add('season-collapsed');
@@ -1524,23 +1272,23 @@
 
     function _pingClass(ms) {
         if (ms === null) return 'text-text-secondary';
-        if (ms < 100) return 'text-emerald-300 font-semibold';
-        if (ms < 300) return 'text-amber-300 font-semibold';
-        return 'text-rose-300 font-semibold';
+        if (ms < 100) return 'text-ok font-semibold';
+        if (ms < 300) return 'text-warn font-semibold';
+        return 'text-danger font-semibold';
     }
 
     function _speedClass(mbps) {
         if (mbps === null) return 'text-text-secondary';
-        if (mbps >= 20) return 'text-emerald-300 font-semibold';
-        if (mbps >= 5) return 'text-amber-300 font-semibold';
-        return 'text-rose-300 font-semibold';
+        if (mbps >= 20) return 'text-ok font-semibold';
+        if (mbps >= 5) return 'text-warn font-semibold';
+        return 'text-danger font-semibold';
     }
 
     function _miniBar(value, max, color) {
         if (!value || !max) return '';
         const pct = Math.min(100, (value / max) * 100).toFixed(1);
         return `<div class="w-full bg-surface-2 rounded-full h-1.5 mt-1 overflow-hidden">
-            <div class="${color} h-1.5 rounded-full transition-all" style="width:${pct}%"></div>
+            <div class="${color} h-1.5 rounded-full" style="width:${pct}%;transition:width .3s ease"></div>
         </div>`;
     }
 
@@ -1549,17 +1297,17 @@
         const ping = r.ping_ms !== null ? `<span class="${_pingClass(r.ping_ms)}">${r.ping_ms} ms</span>` : '<span class="text-text-secondary">—</span>';
         const speed = r.speed_mbps !== null
             ? `<span class="${_speedClass(r.speed_mbps)}">${r.speed_mbps.toFixed(2)} MiB/s</span>
-               ${_miniBar(r.speed_mbps, maxSpeed, r.speed_mbps >= 20 ? 'bg-emerald-400' : r.speed_mbps >= 5 ? 'bg-amber-300' : 'bg-rose-300')}`
+               ${_miniBar(r.speed_mbps, maxSpeed, r.speed_mbps >= 20 ? 'bg-ok' : r.speed_mbps >= 5 ? 'bg-warn' : 'bg-danger')}`
             : '<span class="text-text-secondary">—</span>';
         const badge = isErr
-            ? `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-rose-500/15 text-rose-200 border border-rose-500/20">Error</span>`
-            : `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-200 border border-emerald-500/20"><i class="fa-solid fa-check mr-1"></i>OK</span>`;
+            ? `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-danger/15 text-danger border border-danger/25">Error</span>`
+            : `<span class="px-2 py-0.5 rounded-full text-xs font-medium bg-ok/15 text-ok border border-ok/25"><i class="fa-solid fa-check mr-1"></i>OK</span>`;
         const tr = document.createElement('tr');
         tr.className = `transition-colors ${isErr ? 'opacity-70' : ''}`;
         tr.innerHTML = `
             <td class="px-4 py-3 font-medium text-text">${medal}Bot ${r.client_index + 1} <span class="text-xs text-text-secondary">(DC ${r.dc_id})</span></td>
             <td data-label="Ping" class="px-4 py-3 text-text">${ping}</td>
-            <td data-label="Speed" class="px-4 py-3 text-text">${speed}${isErr ? `<div class="text-xs text-rose-300 mt-1 break-words">${r.error}</div>` : ''}</td>
+            <td data-label="Speed" class="px-4 py-3 text-text">${speed}${isErr ? `<div class="text-xs text-danger mt-1 break-words">Error: ${r.error}</div>` : ''}</td>
             <td data-label="Time" class="px-4 py-3 text-text-secondary text-sm">${r.time_taken_sec !== null ? `${r.time_taken_sec.toFixed(2)}s` : '—'}</td>
             <td data-label="Downloaded" class="px-4 py-3 text-text-secondary text-xs">${r.bytes_downloaded ? `${(r.bytes_downloaded / 1048576).toFixed(2)} MB` : '—'}</td>
             <td data-label="Status" class="px-4 py-3">${badge}</td>`;
@@ -1873,7 +1621,7 @@
                 return `<div class="quality-row rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="quality-badge bg-purple-500/15 text-purple-300 border border-purple-500/20">${s.lang_label || s.lang_code || 'Unknown'}</span>
+                            <span class="quality-badge bg-primary/15 text-primary border border-primary/25">${s.lang_label || s.lang_code || 'Unknown'}</span>
                             <span class="pill">${where}${s.source || 'auto'}</span>
                         </div>
                         <p class="muted mt-2 text-sm break-all">${s.name || ''}</p>
@@ -2101,58 +1849,6 @@
         });
     }
 
-    // Franchises this title belongs to: a link to each, next to the playlist button
-    (async function showFranchises() {
-        const box = document.getElementById('franchise-links');
-        if (!box) return;
-        try {
-            const res = await fetch(`/api/franchises/by-media?tmdb_id={{ tmdb_id }}&media_type={{ 'movie' if media_type == 'movie' else 'tv' }}`);
-            if (!res.ok) return;
-            const data = await res.json();
-            for (const f of data.franchises || []) {
-                const link = document.createElement('a');
-                link.className = 'btn-ui btn-ghost';
-                link.href = `/franchises?id=${encodeURIComponent(f.id)}`;
-                link.title = 'Open the franchise: watch order and one playlist for all of it';
-                link.innerHTML = '<i class="fa-solid fa-diagram-project"></i> ';
-                link.append(`Franchise: ${f.name}`);
-                box.appendChild(link);
-            }
-        } catch (e) {}
-    })();
 
-    async function syncAniList() {
-        const btn = document.getElementById('anilist-sync-btn');
-        const status = document.getElementById('anilist-sync-status');
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Syncing…';
-        status.classList.remove('hidden');
-        status.textContent = 'Searching AniList & MyAnimeList database…';
-
-        try {
-            const res = await fetch('/api/media/anime/anilist/sync', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    tmdb_id: tmdbId,
-                    db_index: dbIndex,
-                    media_type: mediaType
-                })
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.detail || 'Could not sync with AniList');
-
-            const m = data.anime_meta || {};
-            showSuccessMessage(data.message || 'AniList synced successfully!');
-            status.textContent = `Synced: ${m.title || ''} (${m.studio ? 'Studio ' + m.studio + ' · ' : ''}Score ${m.anilist_score || 'N/A'})`;
-            setTimeout(() => location.reload(), 1200);
-        } catch (e) {
-            showErrorMessage(e.message || 'AniList sync failed.');
-            status.textContent = e.message || 'AniList sync failed.';
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fa-solid fa-rotate"></i> Sync AniList scores';
-        }
-    }
 </script>
 {% endblock %}

@@ -66,94 +66,42 @@ def get_thumb_download_target(message):
     return None
 
 
-_IMGUR_CLIENT_ID = "546c25a59c58ad7"
-
-
-async def upload_bytes_to_host(data: bytes, filename: str = "thumb.jpg") -> Optional[str]:
-    if not data:
-        return None
-    import httpx
-    timeout = httpx.Timeout(25.0, connect=10.0)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    }
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as http:
-        try:
-            resp = await http.post(
-                "https://api.imgur.com/3/image",
-                headers={**headers, "Authorization": f"Client-ID {_IMGUR_CLIENT_ID}"},
-                files={"image": (filename, data, "image/jpeg")},
-            )
-            if resp.status_code == 200:
-                link = (((resp.json() or {}).get("data") or {}).get("link") or "").strip()
-                if link.startswith("http"):
-                    return link
-        except Exception:
-            pass
-        try:
-            resp = await http.post(
-                "https://tmpfiles.org/api/v1/upload",
-                files={"file": (filename, data, "image/jpeg")},
-            )
-            if resp.status_code == 200:
-                url = ((((resp.json() or {}).get("data") or {}).get("url")) or "").strip()
-                if url.startswith("http"):
-                    if "tmpfiles.org/" in url and "/dl/" not in url:
-                        url = url.replace("tmpfiles.org/", "tmpfiles.org/dl/", 1)
-                    return url
-        except Exception:
-            pass
-    return None
-
-
-async def upload_message_thumb_to_host(client, message) -> Optional[str]:
-    target = get_thumb_download_target(message)
-    if not target or not client:
-        return None
-    try:
-        file_id = getattr(target, "file_id", None) or target
-        buf = await client.download_media(file_id, in_memory=True)
-        data = buf.getvalue() if hasattr(buf, "getvalue") else bytes(buf)
-        return await upload_bytes_to_host(data)
-    except Exception as e:
-        LOGGER.warning(f"[THUMB] host upload failed: {e}")
-        return None
-
-
-async def resolve_video_thumb_url(client, message, encoded: str) -> str:
-    if not message_has_thumb(message):
-        return ""
-    fallback = f"/thumb/{encoded}"
-    if client:
-        try:
-            url = await upload_message_thumb_to_host(client, message)
-            if url:
-                return url
-        except Exception as e:
-            LOGGER.warning(f"[THUMB] hybrid resolve failed: {e}")
-    return fallback
-
-
-async def apply_video_thumb_to_metadata(metadata_info: dict, message, encoded: str, client=None) -> None:
+def apply_video_thumb_to_metadata(metadata_info: dict, message, encoded: str) -> None:
     needs = False
     if metadata_info.get("media_type") == "tv":
         needs = not metadata_info.get("episode_backdrop")
     else:
         needs = not metadata_info.get("backdrop")
-    if not needs:
+    if not needs or not message_has_thumb(message):
         return
-    thumb_url = await resolve_video_thumb_url(client, message, encoded)
-    if not thumb_url:
-        return
+    thumb_url = f"/thumb/{encoded}"
     if metadata_info.get("media_type") == "tv":
         metadata_info["episode_backdrop"] = thumb_url
     else:
         metadata_info["backdrop"] = thumb_url
 
 
+# The messages with these ids (ascending). Opening a file needs get_messages, and Telegram limits it per account.
+# Reading many would use that up, so a user's account reads the history of the whole range instead, without the
+# deleted ones. replies=0: replied-to messages are one more request.
+async def read_messages(client: Client, chat_id: int, ids: list) -> list:
+    if client.me.is_bot:
+        return await client.get_messages(chat_id, ids, replies=0)
+    history = client.get_chat_history(chat_id, offset_id=ids[-1] + 1, min_id=ids[0] - 1)
+    return [message async for message in history][::-1]
+
+
 async def get_file_ids(client: Client, chat_id: int, message_id: int) -> Optional[FileId]:
     try:
-        message = await client.get_messages(chat_id, message_id)
+        try:
+            message = await client.get_messages(chat_id, message_id, replies=0)
+        except Exception:
+            # The peer may not be cached yet on a fresh in-memory session:
+            # import it via get_chat (marked -100 form for channels) and
+            # retry once before giving up.
+            marked = chat_id if str(chat_id).startswith("-") else int(f"-100{chat_id}")
+            await client.get_chat(marked)
+            message = await client.get_messages(marked, message_id, replies=0)
         if message.empty:
             raise FileNotFound("Message not found or empty")
 
@@ -227,8 +175,6 @@ async def restart_notification():
                 chat_id, msg_id = map(int, data)
 
             try:
-                repo = SettingsManager.current().upstream_repo.split('/')
-                UPSTREAM_REPO = f"https://github.com/{repo[-2]}/{repo[-1]}"
                 await StreamBot.edit_message_text(
                     chat_id=chat_id,
                     message_id=msg_id,
@@ -237,8 +183,6 @@ async def restart_notification():
                         f"Date: {now.strftime('%d/%m/%y')}\n"
                         f"Time: {now.strftime('%I:%M:%S %p')}\n"
                         f"TimeZone: {timezone.zone}\n\n"
-                        f"Repo: {UPSTREAM_REPO}\n"
-                        f"Branch: {SettingsManager.current().upstream_branch}\n"
                         f"Version: {__version__}"
                     ),
                     parse_mode=enums.ParseMode.HTML
@@ -267,11 +211,7 @@ def has_video_extension(filename: str) -> bool:
 # Bot commands (stats, log and restart moved to the web app)
 commands = [
     BotCommand("start", "Get the addon link for this library"),
-    BotCommand("scan_files", "Index a message range, e.g. /scan_files 100-200"),
-    BotCommand("resolve_nyaa", "Index batch-release files using a nyaa.si link"),
     BotCommand("tidy", "Remove dead streams and empty entries"),
-    BotCommand("missing", "List missing episodes; find or fill searches your Telegram"),
-    BotCommand("sync_all", "Sync AniList metadata and the Jellyfin library"),
 ]
 
 

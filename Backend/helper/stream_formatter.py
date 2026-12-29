@@ -1528,6 +1528,17 @@ def _as_list(v):
     return [int(x) for x in (v if isinstance(v, list) else [v]) if str(x).isdigit()]
 
 
+_NOT_A_GROUP = re.compile(r"(audio|dl|rip|remux|ray|bit|hd|ma|x|e?subs?|\d+[pi]?)$", re.I)
+
+
+# "[Group] Show 01" or "Show.S01E01.1080p-Group"; PTN keeps the extension and brackets in it
+def _release_group(stem, rest, tagged):
+    if m := re.match(r"\[([^\[\]]+)\]", stem):
+        return m[1]
+    m = tagged and (re.search(r"([^\W_]+-Raws)$", rest, re.I) or re.search(r"(?<=[^\s.])-([\w+@]{2,}(?:\.com)?)$", rest, re.I))
+    return m[1] if m and not _NOT_A_GROUP.match(m[1]) else None
+
+
 def parse_filename(filename):
     try:
         p = PTN.parse(filename) or {}
@@ -1539,7 +1550,7 @@ def parse_filename(filename):
     if title and len(title) > 4:
         rest = re.sub(re.escape(title).replace(r"\ ", "[._ ]"), "", stem, count=1, flags=re.I).strip()
         rest = re.sub(r"\s+", ".", rest).strip(".")
-    res = _first(rest, _RESOLUTIONS)
+    res, quality, encode = _first(rest, _RESOLUTIONS), _first(rest, _QUALITIES), _first(rest, _ENCODES)
     langs = _all(re.sub(r"ind", "", rest, flags=re.I) if str(p.get("encoder", "")).lower() == "ind" else rest, _LANG_RX)
     for lang in p.get("language") or []:
         name = normalise_language(lang) or (lang if lang in LANGUAGES else None)
@@ -1549,9 +1560,9 @@ def parse_filename(filename):
     ext = re.search(r"\.([A-Za-z0-9]{2,4})$", filename)
     return {
         "title": title, "year": str(p["year"]) if p.get("year") else None,
-        "resolution": res, "quality": _first(rest, _QUALITIES), "encode": _first(rest, _ENCODES),
+        "resolution": res, "quality": quality, "encode": encode,
         "visualTags": _all(rest, _VISUAL), "audioTags": _all(rest, _AUDIO), "audioChannels": _all(rest, _CHANNELS),
-        "languages": langs, "releaseGroup": p.get("group") or p.get("encoder") or p.get("site"), "site": p.get("site"),
+        "languages": langs, "releaseGroup": _release_group(stem, rest, res or quality or encode) or p.get("site"), "site": p.get("site"),
         "editions": _all(rest, _EDITIONS), "network": _first(rest, _NETWORKS),
         "repack": _flag(r"repack|rerip", rest), "proper": _flag(r"proper", rest),
         "uncensored": _flag(r"uncensored", rest), "unrated": _flag(r"unrated", rest),
@@ -1567,8 +1578,11 @@ def parse_filename(filename):
 
 # Build the AIOStreams-shaped value tree for one Telegram stream
 def build_parse_value(filename, size_bytes, *, addon_name="Telegram", is_split=False, parts=0,
-                      channel=None, proxied=False, meta=None):
+                      channel=None, proxied=False, meta=None, resolution=None):
     f = parse_filename(filename)
+    # The library also knows the size of the picture, and does not take episode 144 for 144p
+    if re.fullmatch(r"\d+p", resolution or ""):
+        f["resolution"] = resolution
     meta = meta or {}
     stream = {k: None for k in FIELDS["stream"]}
     seasons, episodes = f["seasons"], f["episodes"]
@@ -1581,7 +1595,7 @@ def build_parse_value(filename, size_bytes, *, addon_name="Telegram", is_split=F
         "quality": f["quality"], "resolution": f["resolution"], "encode": f["encode"],
         "visualTags": f["visualTags"], "audioTags": f["audioTags"], "audioChannels": f["audioChannels"],
         "languages": langs, "uLanguages": [], "subtitles": [], "uSubtitles": [],
-        "languageEmojis": _map_langs(langs, language_emoji), "uLanguageEmojis": [],
+        "languageEmojis": _map_langs(langs, lambda x: language_emoji(x) or x), "uLanguageEmojis": [],
         "subtitleEmojis": [], "uSubtitleEmojis": [],
         "languageCodes": codes, "uLanguageCodes": [], "subtitleCodes": [], "uSubtitleCodes": [],
         "smallLanguageCodes": _map_langs(langs, lambda x: make_small((LANGUAGES.get(x) or ("",))[0] or x)),

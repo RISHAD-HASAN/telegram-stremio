@@ -22,13 +22,17 @@ COMBINED_SEASON = 0
 COMBINED_EPISODE_BASE = 1000
 
 GRADIENT_COVER_BASE = "https://gradient-cover-api.vercel.app"
+KITSU_SIGNED_BASE = "https://kitsu-production-media.s3.us-west-002.backblazeb2.com/"
 
 API_SEMAPHORE = asyncio.Semaphore(12)
 
 class _LRUDict(dict):
     """Memory-bounded dictionary that evicts oldest entries to prevent RAM creep."""
+    caches: list = []
+
     def __init__(self, maxsize: int = 3000, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.caches.append(self)
         self._maxsize = maxsize
 
     def __setitem__(self, key, value):
@@ -50,6 +54,13 @@ TVDB_CACHE: dict = _LRUDict(maxsize=3000)
 KITSU_CACHE: dict = _LRUDict(maxsize=3000)
 
 _INFLIGHT: Dict[tuple, asyncio.Future] = {}
+
+
+# A lookup that failed without internet is cached as "no such title"
+def forget_lookups() -> None:
+    for cache in _LRUDict.caches:
+        cache.clear()
+
 
 _APOSTROPHE_RE = re.compile(r"['\u2018\u2019`\u00B4]")
 _SYMBOL_STRIP_RE = re.compile(r"[&.\-:]+")
@@ -324,6 +335,9 @@ def gradient_cover_path(title: str, portrait: bool = False) -> str:
 
 def resolve_cover_url(value: str) -> str:
     value = str(value or "")
+    # Kitsu sometimes hands out a signed address that expires; the same path on its media host does not.
+    if value.startswith(KITSU_SIGNED_BASE):
+        return "https://media.kitsu.app/" + value[len(KITSU_SIGNED_BASE):].split("?")[0]
     idx = value.find("/api/image?")
     return f"{GRADIENT_COVER_BASE}{value[idx:]}" if idx != -1 else value
 

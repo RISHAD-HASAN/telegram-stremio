@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Tools — TG Stremio{% endblock %}
+{% block meta_description %}Scan channels, check for dead links and duplicates, and manage sessions from one place.{% endblock %}
 
 {% block content %}
 
@@ -25,7 +26,7 @@
     display: inline-flex; align-items: center; gap: 0.5rem;
     padding: 0.6rem 1.25rem; border-radius: 9999px;
     font-size: 0.88rem; font-weight: 500; cursor: pointer;
-    border: 1px solid transparent; transition: all 0.15s; white-space: nowrap;
+    border: 1px solid transparent; transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .15s ease; white-space: nowrap;
 }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); color: var(--on-primary); }
@@ -66,7 +67,7 @@
     width: 35% !important;
     animation: indet 1.2s ease-in-out infinite;
 }
-@keyframes indet { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+@keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(286%); } }
 
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px,1fr)); gap: 0.75rem; }
 .stat-box {
@@ -74,7 +75,7 @@
     border: 1px solid var(--border); border-radius: 0.9rem;
     padding: 0.75rem 0.9rem;
 }
-.stat-box .v { font-size: 1.3rem; font-weight: 600; }
+.stat-box .v { font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums slashed-zero; }
 .stat-box .l { font-size: 0.8rem; color: var(--text-sec); }
 
 .status-pill {
@@ -99,7 +100,7 @@
 .divider { border: none; border-top: 1px solid var(--border); margin: 1.25rem 0; }
 .hint { font-size: 0.78rem; color: var(--text-sec); }
 
-.ba-cell { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; font-size: 0.75rem; }
+.ba-cell { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; font-size: 0.75rem; font-variant-numeric: tabular-nums slashed-zero; }
 .ba-ok { color: var(--ok); }
 .ba-no { color: var(--danger); }
 .ba-warn { color: var(--warn); }
@@ -107,7 +108,7 @@
 .ba-locked { opacity: 0.6; }
 .ba-roles { display: inline-flex; gap: 0.25rem; flex-wrap: wrap; }
 .ba-role {
-    font-size: 0.6rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+    font-size: 0.68rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
     padding: 0.05rem 0.4rem; border-radius: 9999px;
     background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary);
 }
@@ -183,7 +184,7 @@
             <label class="s-label">Find a title (your library, IMDb / Cinemeta or TMDB)</label>
             <div class="flex flex-col sm:flex-row gap-2">
                 <input id="ms-query" class="flex-1" placeholder="Title (with or without year), IMDb id/link, or TMDB id/link"
-                       style="background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.7rem 1rem;color:var(--text);outline:none"
+                       style="background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.7rem 1rem;color:var(--text)"
                        onkeydown="if(event.key==='Enter'){event.preventDefault();searchManualSession();}">
                 <button class="btn btn-primary" onclick="searchManualSession()"><i class="fa-solid fa-magnifying-glass"></i> Search</button>
             </div>
@@ -194,7 +195,7 @@
             <!-- Selected + options -->
             <div id="ms-selected-box" class="hidden mt-4" style="border:1px solid var(--border);border-radius:0.9rem;padding:0.9rem 1.1rem">
                 <div class="flex items-center gap-3">
-                    <img id="ms-sel-poster" src="" alt="" style="width:2.75rem;height:4rem;object-fit:cover;border-radius:0.4rem;flex-shrink:0;background:var(--card)">
+                    <img id="ms-sel-poster" src="" alt="" width="44" height="64" style="width:2.75rem;height:4rem;object-fit:cover;border-radius:0.4rem;flex-shrink:0;background:var(--card)">
                     <div class="min-w-0 flex-1">
                         <div class="text-sm font-semibold truncate" id="ms-sel-title">—</div>
                         <div class="hint" id="ms-sel-sub"></div>
@@ -211,7 +212,7 @@
                     <div id="ms-real-tv-season" class="hidden mt-3">
                         <label class="s-label">Fallback season (optional)</label>
                         <input id="ms-real-season" type="number" min="0" placeholder="Only if files have no season, e.g. anime absolute numbers"
-                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
+                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text)">
                         <p class="hint mt-2">
                             <i class="fa-solid fa-circle-info"></i> Leave empty when files already contain <code>S01E05</code>-style numbering.
                             Set it for absolute-numbered files like <code>One Piece - 1142 (1080p).mkv</code> — the episode (1142)
@@ -226,12 +227,12 @@
                         <div>
                             <label class="s-label">Season <span style="color:var(--danger)">*</span></label>
                             <input id="ms-season" type="number" min="0" placeholder="e.g. 1"
-                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
+                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text)">
                         </div>
                         <div>
                             <label class="s-label">Episode (optional)</label>
                             <input id="ms-episode" type="number" min="0" placeholder="Empty = next episode"
-                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
+                                   style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text)">
                         </div>
                         <p class="hint col-span-2" style="margin-top:-0.25rem">
                             Set an <strong>episode</strong> to pile every forwarded file onto that one episode (multiple qualities).
@@ -241,7 +242,7 @@
                     <div class="mt-3">
                         <label class="s-label">Quality (optional)</label>
                         <input id="ms-quality" placeholder="Auto-detected from video; fallback HD (e.g. 1080p)"
-                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text);outline:none">
+                               style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.6rem 0.9rem;color:var(--text)">
                     </div>
                     <p class="hint mt-2">
                         <i class="fa-solid fa-circle-info"></i> Personal files carry no metadata — forward them to your
@@ -292,7 +293,8 @@
         <div class="stat-grid mb-4">
             <div class="stat-box"><div class="v" id="sc-processed">0</div><div class="l">Processed</div></div>
             <div class="stat-box"><div class="v" style="color:var(--ok)" id="sc-indexed">0</div><div class="l">Indexed</div></div>
-            <div class="stat-box"><div class="v" id="sc-dup">0</div><div class="l">Skipped (dup)</div></div>
+            <div class="stat-box"><div class="v" id="sc-dup">0</div><div class="l">Skipped (identical file)</div></div>
+            <div class="stat-box"><div class="v" id="sc-existing">0</div><div class="l">Skipped (already indexed)</div></div>
             <div class="stat-box"><div class="v" id="sc-meta">0</div><div class="l">Skipped (meta)</div></div>
             <div class="stat-box"><div class="v" id="sc-nonvid">0</div><div class="l">Non-video</div></div>
             <div class="stat-box"><div class="v" style="color:var(--info)" id="sc-sub-added">0</div><div class="l">Subtitles added</div></div>
@@ -315,46 +317,11 @@
             </button>
         </div>
 
-        <!-- Targeted Range Scanner -->
-        <div style="margin-top: 1.25rem; padding: 1rem; border-radius: 0.9rem; border: 1px dashed var(--border); background: color-mix(in srgb, var(--bg) 40%, transparent);">
-            <div class="flex items-center justify-between gap-2 mb-2">
-                <div class="flex items-center gap-2 font-bold text-xs uppercase" style="color:var(--primary);">
-                    <i class="fa-solid fa-crosshairs"></i> Targeted Range Scan
-                </div>
-                <button type="button" onclick="resetRangeInputs()" class="btn-ui btn-ghost text-xs" style="padding:0.2rem 0.6rem;font-size:0.75rem;">
-                    <i class="fa-solid fa-eraser mr-1"></i> Clear Inputs
-                </button>
-            </div>
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) auto; gap: 0.6rem; align-items:center;">
-                <input type="text" id="scan-range-start" placeholder="Start ID or t.me link (e.g. 1829)" style="padding:0.5rem 0.8rem;border-radius:0.6rem;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:0.85rem;">
-                <input type="text" id="scan-range-end" placeholder="End ID or t.me link (e.g. 1855)" style="padding:0.5rem 0.8rem;border-radius:0.6rem;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:0.85rem;">
-                <button class="btn btn-primary" type="button" onclick="startRangeScan()">
-                    <i class="fa-solid fa-bolt"></i> Scan Range
-                </button>
-            </div>
-            <p class="hint mt-2" style="font-size:0.75rem;margin:0.25rem 0 0 0;">Scans only the specified messages in 1-2 seconds without scanning your whole channel.</p>
-        </div>
-
-        <!-- Non-Destructive Multi-Part Stream Consolidator -->
-        <div style="margin-top: 1.25rem; padding: 1rem; border-radius: 0.9rem; border: 1px dashed var(--border); background: color-mix(in srgb, var(--primary) 5%, transparent);">
-            <div class="flex items-center justify-between gap-2 mb-2">
-                <div class="flex items-center gap-2 font-bold text-xs uppercase" style="color:var(--primary);">
-                    <i class="fa-solid fa-puzzle-piece"></i> Consolidate Multi-Part Files (Zero Wipe)
-                </div>
-            </div>
-            <p class="hint" style="font-size:0.75rem;margin:0 0 0.75rem 0;">
-                Automatically merges existing <code>part001</code>, <code>part002</code>, <code>Part 1</code>, <code>Part 2</code> files already stored in your database into single <code>(Part 1/4)</code> streams without wiping any of your manual tags, catalogs, or library entries.
-            </p>
-            <button class="btn btn-primary" type="button" id="consolidate-btn" onclick="runConsolidateMultiParts()">
-                <i class="fa-solid fa-wand-magic-sparkles"></i> Consolidate Multi-Part Streams
-            </button>
-        </div>
-
         <p class="hint mt-3" id="scan-error" style="color:var(--danger);display:none"></p>
     </div>
 
     <!-- ══ Bot Admin Manager ════════════════════════════════════════════ -->
-    <div class="tool-card">
+    <div class="tool-card" {{ 'hidden' if login_mode }}>
         <div class="flex items-center justify-between flex-wrap gap-2">
             <h2 style="margin-bottom:0"><i class="fa-solid fa-user-shield"></i> Bot Admin Manager</h2>
             <span id="ba-status-pill" class="status-pill status-idle">Idle</span>
@@ -502,7 +469,7 @@
         </div>
 
         <p class="hint mt-3 mb-4">
-            Find and remove streams stored more than once. Deleting also removes the Telegram file.
+            Find and remove streams stored more than once. {{ 'Your files in Telegram stay.' if login_mode else 'Deleting also removes the Telegram file.' }}
         </p>
 
         <div class="stat-grid mb-4">
@@ -553,174 +520,10 @@
         </div>
     </div>
 
-    <!-- ══ ⚡ Batch Topic & Range Resolver (Direct TMDb / Nyaa) ════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-bolt"></i> Batch Topic &amp; Range Resolver</h2>
-            <span class="status-pill status-completed">Direct TMDb &amp; Nyaa Auto-Indexer</span>
-        </div>
-
-        <p class="hint mt-3 mb-4">
-            Uploaded anime batches into a channel topic? Simply enter your <strong>Telegram message link range</strong> and <strong>TMDb ID</strong> (or a Nyaa link). The resolver fetches canonical episode titles from TMDb / TVMaze / Kitsu, aligns every episode to its Telegram message, stamps <code>{tmdb-id}</code> captions, and indexes everything into MongoDB automatically.
-        </p>
-
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <div>
-                <label class="s-label">Nyaa.si Torrent URL or ID (Optional)</label>
-                <input id="nyaa-url" placeholder="Optional - e.g. https://nyaa.si/view/1859137 (or leave empty)"
-                       style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.65rem 0.9rem;color:var(--text);outline:none">
-            </div>
-            <div>
-                <label class="s-label">Telegram Channel / Target</label>
-                <select id="nyaa-channel"
-                        style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.65rem 0.9rem;color:var(--text);outline:none">
-                    {% for c in auth_channels %}
-                    <option value="{{ c }}">{{ channel_titles.get(c, c) if channel_titles else c }} ({{ c }})</option>
-                    {% endfor %}
-                    {% if not auth_channels %}
-                    <option value="">Loading configured channels...</option>
-                    {% endif %}
-                </select>
-            </div>
-            <div>
-                <label class="s-label">Message Range (Start - End Msg ID or Telegram Links) *</label>
-                <div class="flex items-center gap-2">
-                    <input id="nyaa-start-msg" type="text" placeholder="Start ID or t.me link (e.g. 3363)"
-                           style="width:50%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.65rem 0.9rem;color:var(--text);outline:none">
-                    <span class="hint">to</span>
-                    <input id="nyaa-end-msg" type="text" placeholder="End ID or t.me link (e.g. 3472)"
-                           style="width:50%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.65rem 0.9rem;color:var(--text);outline:none">
-                </div>
-            </div>
-            <div>
-                <label class="s-label">TMDb ID or Show Title (e.g. 64710)</label>
-                <input id="nyaa-tmdb" placeholder="e.g. 64710 or Noragami"
-                       style="width:100%;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--border);border-radius:0.9rem;padding:0.65rem 0.9rem;color:var(--text);outline:none">
-            </div>
-        </div>
-
-        <div class="flex items-center gap-4 flex-wrap mb-4">
-            <label class="flex items-center gap-2 text-xs font-bold text-text-sec cursor-pointer">
-                <input type="checkbox" id="nyaa-update-caps" checked style="accent-color:var(--primary)">
-                <span>Edit Telegram Post Captions (with {tmdb-id})</span>
-            </label>
-            <label class="flex items-center gap-2 text-xs font-bold text-text-sec cursor-pointer">
-                <input type="checkbox" id="nyaa-direct-idx" checked style="accent-color:var(--primary)">
-                <span>Direct Index into MongoDB</span>
-            </label>
-        </div>
-
-        <div class="flex items-center gap-3 flex-wrap mb-4">
-            <button class="btn btn-primary" id="nyaa-inspect-btn" onclick="inspectNyaaPlan()">
-                <i class="fa-solid fa-magnifying-glass"></i> Inspect &amp; Preview Plan
-            </button>
-            <button class="btn btn-ghost" onclick="clearNyaaInputs()">
-                <i class="fa-solid fa-eraser"></i> Clear
-            </button>
-        </div>
-
-        <div id="nyaa-plan-box" class="hidden mt-4 pt-4 border-t border-hairline">
-            <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-                <div>
-                    <div class="text-sm font-bold text-text" id="nyaa-plan-title">Manifest Aligned</div>
-                    <div class="text-xs text-text-sec" id="nyaa-plan-sub"></div>
-                </div>
-                <div class="flex items-center gap-2">
-                    <button class="btn btn-primary" id="nyaa-exec-btn" onclick="executeNyaaResolution()">
-                        <i class="fa-solid fa-bolt"></i> <span id="nyaa-exec-label">Resolve &amp; Index All</span>
-                    </button>
-                </div>
-            </div>
-            <div id="nyaa-items-list" class="dead-list"></div>
-        </div>
-    </div>
-
-    <!-- ══════════════════════════════════════════════════════════════════════════
-         GAP RECONCILIATION - Telegram files vs MongoDB
-         ════════════════════════════════════════════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-magnifying-glass-chart"></i> Gap Reconciliation</h2>
-            <span id="gap-status-pill" class="status-pill status-idle">Ready</span>
-        </div>
-
-        <p class="hint mt-3 mb-4">
-            Compares your Telegram filenames_report.txt against MongoDB to find files that are
-            <strong>missing</strong> (not indexed), <strong>misplaced</strong> (wrong season/episode in DB),
-            or <strong>present</strong> (already indexed correctly). Then indexes <strong>only the gaps</strong>.
-        </p>
-
-        <label class="s-label">Select channels to scan</label>
-        <div class="chip-list" id="gap-channel-list">
-            <div class="hint" id="gap-channels-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading channels…</div>
-        </div>
-
-        <div class="flex items-center gap-3 flex-wrap mb-4">
-            <button class="btn btn-ghost" type="button" onclick="selectAllGapChannels(true)"><i class="fa-solid fa-check-double\"></i> Select all</button>
-            <button class="btn btn-ghost" type="button" onclick="selectAllGapChannels(false)"><i class="fa-solid fa-xmark\"></i> Clear</button>
-        </div>
-
-        <div class="flex items-center gap-3 flex-wrap mb-4">
-            <button class="btn btn-primary" id="gap-check-btn" onclick="runGapCheck()">
-                <i class="fa-solid fa-magnifying-glass"></i> Check for Gaps
-            </button>
-            <button class="btn btn-ghost" onclick="clearGapReport()">
-                <i class="fa-solid fa-eraser"></i> Clear Report
-            </button>
-        </div>
-
-        <div id="gap-report-box" class="hidden mt-4 pt-4 border-t border-hairline">
-            <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-                <div>
-                    <div class="text-sm font-bold text-text" id="gap-report-title">Gap Report</div>
-                    <div class="text-xs text-text-sec" id="gap-report-sub"></div>
-                </div>
-                <div class="stat-grid mb-4" style="display:flex;gap:1rem;flex-wrap:wrap">
-                    <div class="stat-box" style="min-width:110px"><div class="v" style="color:#ef4444" id="gap-missing">0</div><div class="l">Missing</div></div>
-                    <div class="stat-box" style="min-width:110px"><div class="v" style="color:#f59e0b" id="gap-misplaced">0</div><div class="l">Misplaced</div></div>
-                    <div class="stat-box" style="min-width:110px"><div class="v" style="color:#22c55e" id="gap-present">0</div><div class="l">Present</div></div>
-                </div>
-            </div>
-
-            <div class="flex items-center gap-3 flex-wrap mb-4">
-                <button class="btn btn-primary" id="gap-apply-btn" onclick="applyGaps()" disabled>
-                    <i class="fa-solid fa-bolt"></i> <span id="gap-apply-label">Index Gap Files Only</span>
-                </button>
-            </div>
-
-            <div id="gap-missing-list" class="dead-list mb-4"></div>
-            <div id="gap-misplaced-list" class="dead-list mb-4"></div>
-        </div>
-
-        <p class="hint mt-3">
-            <i class="fa-solid fa-circle-info"></i> Gaps are indexed with <code>indexer.py --apply</code> using
-            only the missing/misplaced files - your existing manual entries in MongoDB are never touched or overwritten.
-        </p>
-    </div>
-
-    <!-- ══ Anime Metadata & AniList Sync ═════════════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-wand-magic-sparkles"></i> Anime Metadata &amp; AniList Sync</h2>
-            <span id="als-status-pill" class="status-pill status-idle">Ready</span>
-        </div>
-
-        <p class="hint mt-3 mb-4">
-            Automatically enrich your anime library with AniList scores (e.g. 91%), animation studio tags (MAPPA, Madhouse, ufotable), airing status, and Romaji/Japanese titles.
-        </p>
-
-        <div class="flex items-center gap-3 flex-wrap">
-            <button class="btn btn-primary" id="als-start-btn" onclick="startBulkAniListSync()">
-                <i class="fa-solid fa-arrows-rotate"></i> Sync All Anime with AniList
-            </button>
-        </div>
-        <p class="hint mt-3" id="als-message" style="display:none"></p>
-    </div>
-
     <!-- ══ Nuvio & Stremio Addon Setup ═════════════════════════════════ -->
-    <div class="tool-card">
+    <div class="tool-card" {{ 'hidden' if login_mode }}>
         <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-satellite-dish" style="color:#8b5cf6"></i> Nuvio &amp; Stremio Addon Integration</h2>
+            <h2 style="margin-bottom:0"><i class="fa-solid fa-satellite-dish" style="color:var(--primary)"></i> Nuvio &amp; Stremio Addon Integration</h2>
             <span class="status-pill status-completed">Ready</span>
         </div>
 
@@ -731,13 +534,13 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             <div style="background:var(--surface);border:1px solid var(--hairline);border-radius:1rem;padding:1rem">
                 <div class="flex items-center gap-2 mb-2 font-bold text-sm">
-                    <i class="fa-solid fa-rocket" style="color:#8b5cf6"></i> Nuvio Setup
+                    <i class="fa-solid fa-rocket" style="color:var(--primary)"></i> Nuvio Setup
                 </div>
                 <p class="text-xs text-text-sec mb-3">
                     1. Open <strong>Nuvio</strong> &rarr; <strong>Settings</strong> &rarr; <strong>Add-ons</strong> &rarr; <strong>Add Add-on</strong>.<br>
                     2. Paste your Manifest URL and click Add.
                 </p>
-                <button class="btn btn-primary w-full" style="background:linear-gradient(135deg, #6366f1, #8b5cf6)" onclick="copyNuvioManifest()">
+                <button class="btn btn-primary w-full" style="background:linear-gradient(135deg, var(--primary) 0%, color-mix(in srgb, var(--primary) 78%, var(--text)) 55%, color-mix(in srgb, var(--primary) 88%, var(--bg)) 100%)" onclick="copyNuvioManifest()">
                     <i class="fa-solid fa-clipboard-check"></i> <span id="nuvio-copy-lbl">Copy Manifest for Nuvio</span>
                 </button>
             </div>
@@ -758,59 +561,6 @@
                     </button>
                 </div>
             </div>
-        </div>
-    </div>
-
-    <!-- ══ Automated Server Sync & Virtual Library (AniList + Jellyfin) ═══════════════════════════ -->
-    <div class="tool-card">
-        <div class="flex items-center justify-between flex-wrap gap-2">
-            <h2 style="margin-bottom:0"><i class="fa-solid fa-bolt text-yellow-500"></i> Automated Sync &amp; Virtual Library (AniList + Jellyfin/Emby)</h2>
-            <span id="jf-status-pill" class="status-pill status-idle">Ready</span>
-        </div>
-
-        <p class="hint mt-3 mb-4">
-            Automatically synchronizes your entire server: matches and enriches anime with <strong>AniList ratings, native/romaji titles, studios, and status</strong>, while generating virtual <strong><code>.strm</code> streaming files and rich Kodi/Jellyfin <code>.nfo</code> metadata</strong> directly to disk.
-        </p>
-
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-            <div>
-                <label class="block text-xs font-semibold mb-1" style="color:var(--text-sec)">Jellyfin Destination Folder (on Server Host)</label>
-                <input type="text" id="jf-target-dir" class="field-input w-full"
-                       placeholder="C:\JellyfinLibrary or D:\Media\Telegram" value="./jellyfin_library">
-                <span class="hint block mt-1">Directory where <code>Movies/</code> and <code>TV-Shows/</code> are synced.</span>
-            </div>
-        </div>
-
-        <div class="flex items-center gap-6 flex-wrap mb-4">
-            <label class="flex items-center gap-2 cursor-pointer text-sm font-semibold">
-                <input type="checkbox" id="sync-anilist-check" checked class="rounded border-hairline">
-                <span>🌟 Sync &amp; Enrich AniList Anime Metadata</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer text-sm font-semibold">
-                <input type="checkbox" id="sync-jellyfin-check" checked class="rounded border-hairline">
-                <span>🎬 Sync Jellyfin / Emby STRM &amp; NFO Library</span>
-            </label>
-            <label class="flex items-center gap-2 cursor-pointer text-sm">
-                <input type="checkbox" id="jf-include-nfos" checked class="rounded border-hairline">
-                <span>Include Kodi / Jellyfin <code>.nfo</code> Metadata</span>
-            </label>
-        </div>
-
-        <div class="flex items-center gap-3 flex-wrap">
-            <button class="btn btn-primary" id="sync-all-btn" onclick="startSyncAllServer()">
-                <i class="fa-solid fa-bolt"></i> Sync All (AniList + Jellyfin)
-            </button>
-            <button class="btn btn-ghost" id="jf-sync-btn" onclick="startJellyfinSync()">
-                <i class="fa-solid fa-arrows-rotate"></i> Sync Jellyfin Only
-            </button>
-            <button class="btn btn-secondary" id="jf-download-btn" onclick="downloadJellyfinZip()">
-                <i class="fa-solid fa-file-zipper"></i> Download Library (.zip)
-            </button>
-        </div>
-
-        <div id="jf-stats-box" class="mt-4 p-3 rounded-xl border border-hairline" style="display:none; background: var(--bg-sec);">
-            <p class="text-sm font-semibold mb-1" id="jf-stats-title"></p>
-            <p class="text-xs" style="color:var(--text-sec); white-space: pre-line" id="jf-stats-detail"></p>
         </div>
     </div>
 
@@ -848,7 +598,7 @@ async function searchManualSession() {
                 : `<span class="c-id">${escapeHtml(String(r.year || '—'))} · New · ${escapeHtml(String(r.source || '').toUpperCase())} · ${escapeHtml(String(r.selected_id || ''))}</span>`;
             return `
             <label class="chip" onclick="pickManualResult(${i})">
-                <img src="${escapeHtmlAttr(r.poster) || '/static/placeholder.svg'}" onerror="this.src='/static/placeholder.svg'"
+                <img src="${escapeHtmlAttr(r.poster) || '/static/placeholder.svg'}" width="36" height="52" onerror="this.src='/static/placeholder.svg'"
                      style="width:2.25rem;height:3.25rem;object-fit:cover;border-radius:0.35rem;flex-shrink:0;background:var(--card)">
                 <span class="min-w-0">
                     <span class="c-name block truncate">${escapeHtml(r.title)}
@@ -1012,14 +762,12 @@ let purgeIds = [];            // explicit ids to purge when source = flagged
 /* ─────────────── Channels ─────────────── */
 async function loadChannels() {
     const list = document.getElementById('channel-list');
-    const nyaaSelect = document.getElementById('nyaa-channel');
     try {
         const res = await fetch('/api/admin/tools/channels');
         const data = await res.json();
         const channels = (data && data.data) || [];
         if (!channels.length) {
             if (list) list.innerHTML = `<div class="hint">No AUTH channels configured. Add them in <a href="/admin/settings" style="color:var(--primary)">Settings</a>.</div>`;
-            if (nyaaSelect) nyaaSelect.innerHTML = `<option value="">No configured channels</option>`;
             return;
         }
         if (list) {
@@ -1031,13 +779,6 @@ async function loadChannels() {
                         <span class="c-id">${escapeHtml(c.id)}</span>
                     </span>
                 </label>
-            `).join('');
-        }
-        if (nyaaSelect) {
-            nyaaSelect.innerHTML = channels.map((c, idx) => `
-                <option value="${escapeHtmlAttr(c.id)}" ${idx === 0 ? 'selected' : ''}>
-                    ${escapeHtml(c.name)} (${escapeHtml(c.id)})
-                </option>
             `).join('');
         }
     } catch (e) {
@@ -1117,57 +858,6 @@ function autoSelectChannelIfPresent(selectId, url) {
     }
 }
 
-async function startRangeScan() {
-    const rawStart = document.getElementById('scan-range-start').value;
-    const rawEnd = document.getElementById('scan-range-end').value;
-    const startId = parseTgInput(rawStart);
-    const endId = parseTgInput(rawEnd);
-    if (!startId || !endId) {
-        showToast('Please enter both Start and End Message IDs (or paste Telegram links).', 'error', 'Missing IDs');
-        return;
-    }
-    let channels = getSelectedChannels();
-    if (!channels.length) {
-        const chFromLink = extractTgChannelFromUrl(rawStart) || extractTgChannelFromUrl(rawEnd);
-        if (chFromLink) {
-            const allCbs = document.querySelectorAll('#channel-list input[type=checkbox]');
-            for (const cb of allCbs) {
-                if (cb.value.includes(chFromLink) || chFromLink.includes(cb.value.replace('-100', ''))) {
-                    cb.checked = true;
-                    break;
-                }
-            }
-            channels = getSelectedChannels();
-        }
-        if (!channels.length) {
-            const firstCb = document.querySelector('#channel-list input[type=checkbox]');
-            if (firstCb) {
-                firstCb.checked = true;
-                channels = [firstCb.value];
-            }
-        }
-    }
-    if (!channels.length) {
-        showToast('Select a channel to scan.', 'error', 'No Channel');
-        return;
-    }
-    try {
-        const res = await fetch('/api/admin/tools/scan/range', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ channel: channels[0], start_id: startId, end_id: endId, mode: 'scan' })
-        });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Range scan started.', 'success', 'Scanner');
-            startScanPolling();
-        } else {
-            showToast(data.detail || 'Could not start range scan.', 'error', 'Error');
-        }
-    } catch (e) {
-        showToast('Network error.', 'error', 'Error');
-    }
-}
 
 function confirmRescan() {
     const channels = getSelectedChannels();
@@ -1202,13 +892,13 @@ async function resetScanState() {
         const data = await res.json();
         if (res.ok) {
             showToast(data.message || 'Scanner state reset.', 'success', 'Scanner Reset');
-            resetRangeInputs();
-            document.getElementById('sc-current').textContent = '0';
-            document.getElementById('sc-target').textContent = '0';
-            document.getElementById('sc-found').textContent = '0';
+            setText('sc-current', '0');
+            setText('sc-target', '0');
+            setText('sc-found', '0');
             document.getElementById('sc-processed').textContent = '0';
+            document.getElementById('sc-existing').textContent = '0';
             document.getElementById('sc-errors').textContent = '0';
-            document.getElementById('scan-status-text').textContent = 'Idle';
+            setText('scan-status-text', 'Idle');
             document.getElementById('scan-start-btn').disabled = false;
             document.getElementById('scan-cancel-btn').disabled = true;
         } else {
@@ -1219,31 +909,7 @@ async function resetScanState() {
     }
 }
 
-async function runConsolidateMultiParts() {
-    const btn = document.getElementById('consolidate-btn');
-    if (btn) btn.disabled = true;
-    showToast('Consolidating multi-part streams in database…', 'info', 'Consolidating');
-    try {
-        const res = await fetch('/api/admin/tools/consolidate-multiparts', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-            showToast(data.message || 'Consolidation complete!', 'success', 'Multi-Part Consolidation');
-        } else {
-            showToast(data.detail || 'Consolidation failed.', 'error', 'Error');
-        }
-    } catch (e) {
-        showToast('Network error while consolidating.', 'error', 'Error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
-}
 
-function resetRangeInputs() {
-    const startInput = document.getElementById('scan-range-start');
-    const endInput = document.getElementById('scan-range-end');
-    if (startInput) startInput.value = '';
-    if (endInput) endInput.value = '';
-}
 
 function startScanPolling() {
     if (scanTimer) clearInterval(scanTimer);
@@ -1269,6 +935,7 @@ function renderScan(s) {
     setText('sc-processed', c.processed || 0);
     setText('sc-indexed', c.indexed || 0);
     setText('sc-dup', c.skipped_dup || 0);
+    setText('sc-existing', c.skipped_existing || 0);
     setText('sc-meta', c.skipped_meta || 0);
     setText('sc-nonvid', c.skipped_nonvid || 0);
     setText('sc-sub-added', c.subtitles_added || 0);
@@ -1611,12 +1278,12 @@ function renderDupList() {
 async function purgeDuplicates(deleteAll) {
     let body;
     if (deleteAll) {
-        if (!confirm('Keep the newest copy of every group and permanently delete the rest (including the Telegram files)?')) return;
+        if (!confirm('Keep the newest copy of every group and {{ 'remove the rest from the library' if login_mode else 'permanently delete the rest (including the Telegram files)' }}?')) return;
         body = { delete_all: true };
     } else {
         const ids = Array.from(document.querySelectorAll('#dup-list .dup-cb:checked')).map(cb => cb.dataset.id);
         if (!ids.length) { showToast('Select at least one copy to delete.', 'error', 'Duplicates'); return; }
-        if (!confirm(`Permanently delete ${ids.length} selected cop${ids.length === 1 ? 'y' : 'ies'} (including the Telegram files)?`)) return;
+        if (!confirm(`Permanently delete ${ids.length} selected cop${ids.length === 1 ? 'y' : 'ies'} ({{ 'from the library only' if login_mode else 'including the Telegram files' }})?`)) return;
         body = { stream_ids: ids };
     }
     document.getElementById('dup-selected-btn').disabled = true;
@@ -1882,483 +1549,6 @@ function renderBotAdminResults(results) {
     `).join('');
 }
 
-/* ─────────────── AniList Bulk Sync ─────────────── */
-async function startBulkAniListSync() {
-    const btn = document.getElementById('als-start-btn');
-    const msg = document.getElementById('als-message');
-    const pill = document.getElementById('als-status-pill');
-
-    if (!confirm('Sync AniList scores, studios, and anime status across your entire library?')) return;
-
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Syncing with AniList…';
-    pill.className = 'status-pill status-running';
-    pill.textContent = 'Syncing';
-    msg.style.display = '';
-    msg.textContent = 'Scanning database and fetching anime metadata from AniList GraphQL API…';
-
-    try {
-        const res = await fetch('/api/admin/tools/anime/bulk-sync', { method: 'POST' });
-        const data = await res.json();
-        if (res.ok) {
-            msg.textContent = data.message || 'AniList sync completed.';
-            pill.className = 'status-pill status-completed';
-            pill.textContent = 'Completed';
-            showToast(data.message || 'AniList sync complete!', 'success', 'AniList Sync');
-        } else {
-            msg.textContent = data.detail || 'Sync failed.';
-            pill.className = 'status-pill status-error';
-            pill.textContent = 'Error';
-            showToast(data.detail || 'Sync failed.', 'error', 'Error');
-        }
-    } catch (e) {
-        msg.textContent = 'Network error while syncing.';
-        pill.className = 'status-pill status-error';
-        pill.textContent = 'Error';
-        showToast('Network error.', 'error', 'Error');
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-arrows-rotate"></i> Sync All Anime with AniList';
-    }
-}
-
-/* ─────────────── Nyaa Batch Topic Resolver ─────────────── */
-let _currentNyaaPlan = null;
-
-function clearNyaaInputs() {
-    document.getElementById('nyaa-url').value = '';
-    document.getElementById('nyaa-start-msg').value = '';
-    document.getElementById('nyaa-end-msg').value = '';
-    document.getElementById('nyaa-tmdb').value = '';
-    document.getElementById('nyaa-plan-box').classList.add('hidden');
-    _currentNyaaPlan = null;
-}
-
-async function inspectNyaaPlan() {
-    const url = document.getElementById('nyaa-url').value.trim();
-    const startMsg = document.getElementById('nyaa-start-msg').value.trim();
-    const endMsg = document.getElementById('nyaa-end-msg').value.trim() || startMsg;
-    const channel = document.getElementById('nyaa-channel').value;
-    const tmdbOverride = document.getElementById('nyaa-tmdb').value.trim();
-    const btn = document.getElementById('nyaa-inspect-btn');
-
-    if (!url && !tmdbOverride) {
-        showToast('Please enter either a TMDb ID (e.g. 64710) or a Nyaa.si torrent URL.', 'error', 'Batch Resolver');
-        return;
-    }
-    const startMsgId = parseTgInput(startMsg);
-    const endMsgId = parseTgInput(endMsg) || startMsgId;
-
-    if (!startMsgId) {
-        showToast('Please enter a valid start message ID or Telegram link.', 'error', 'Batch Resolver');
-        return;
-    }
-
-    autoSelectChannelIfPresent('nyaa-channel', startMsg);
-    autoSelectChannelIfPresent('nyaa-channel', endMsg);
-
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Inspecting Messages &amp; Resolving…';
-
-    try {
-        const res = await fetch('/api/tools/nyaa/inspect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                url: url || null,
-                start_msg_id: startMsgId,
-                end_msg_id: endMsgId,
-                channel_id: document.getElementById('nyaa-channel').value || channel,
-                override_tmdb_id: tmdbOverride || null,
-            })
-        });
-
-        const data = await res.json();
-        if (!res.ok) {
-            throw new Error(data.detail || 'Inspection failed');
-        }
-
-        _currentNyaaPlan = data;
-        renderNyaaPlan(data);
-        showToast(`Matched ${data.aligned_count} of ${data.media_found_count} media files!`, 'success', 'Alignment Ready');
-    } catch (e) {
-        showToast(e.message || 'Failed to inspect batch.', 'error', 'Error');
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Inspect &amp; Preview Plan';
-    }
-}
-
-function renderNyaaPlan(data) {
-    const box = document.getElementById('nyaa-plan-box');
-    const titleEl = document.getElementById('nyaa-plan-title');
-    const subEl = document.getElementById('nyaa-plan-sub');
-    const listEl = document.getElementById('nyaa-items-list');
-
-    const meta = data.metadata || {};
-    const manifest = data.manifest || {};
-
-    titleEl.textContent = `🎬 ${meta.title || manifest.clean_title} (Season ${manifest.season || 1})`;
-    subEl.textContent = `TMDb: ${meta.tmdb_id || 'N/A'} · Group: ${manifest.group || 'Unknown'} · Quality: ${manifest.quality_tags || 'HD'} · ${data.aligned_count} Episodes Aligned`;
-
-    const items = data.items || [];
-    if (!items.length) {
-        listEl.innerHTML = '<div class="hint">No media files found in that message range.</div>';
-    } else {
-        listEl.innerHTML = items.map(it => `
-            <div class="dead-row" style="padding:0.75rem 1rem;align-items:flex-start;">
-                <div style="flex:1;min-width:0;">
-                    <div class="flex items-center gap-2 flex-wrap mb-1">
-                        <span class="badge" style="background:var(--primary);color:#fff;padding:0.15rem 0.5rem;border-radius:0.4rem;font-size:0.72rem;font-weight:700;">Msg ${it.msg_id}</span>
-                        <span class="badge" style="background:rgba(255,255,255,0.1);padding:0.15rem 0.5rem;border-radius:0.4rem;font-size:0.72rem;font-family:monospace;">${it.original_filename}</span>
-                        <span style="font-size:0.75rem;color:var(--text-sec);">${it.readable_size}</span>
-                    </div>
-                    <div style="font-size:0.82rem;font-weight:700;color:#22c55e;font-family:monospace;word-break:break-all;">
-                        ${escapeHtml(it.proposed_caption)}
-                    </div>
-                </div>
-                <div style="text-align:right;">
-                    <span class="status-pill status-${it.status === 'ready' ? 'completed' : 'idle'}" style="font-size:0.7rem;">
-                        ${it.status === 'ready' ? '✓ Ready' : 'Ambiguous'}
-                    </span>
-                </div>
-            </div>
-        `).join('');
-    }
-
-    box.classList.remove('hidden');
-}
-
-async function executeNyaaResolution() {
-    if (!_currentNyaaPlan || !_currentNyaaPlan.items || !_currentNyaaPlan.items.length) {
-        showToast('Please inspect a Nyaa batch first.', 'error', 'Execution');
-        return;
-    }
-
-    const btn = document.getElementById('nyaa-exec-btn');
-    const label = document.getElementById('nyaa-exec-label');
-    const channel = document.getElementById('nyaa-channel').value;
-    const updateCaps = document.getElementById('nyaa-update-caps').checked;
-    const directIdx = document.getElementById('nyaa-direct-idx').checked;
-
-    btn.disabled = true;
-    label.textContent = 'Resolving & Indexing…';
-
-    try {
-        const res = await fetch('/api/tools/nyaa/execute', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                channel_id: channel,
-                plan: _currentNyaaPlan,
-                update_captions: updateCaps,
-                direct_index: directIdx
-            })
-        });
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Execution failed');
-
-        const r = data.results || {};
-        showToast(`Successfully processed ${r.total} items! (${r.captioned} captioned, ${r.indexed} indexed)`, 'success', 'Batch Resolved');
-        label.textContent = '✓ Completed';
-    } catch (e) {
-        showToast(e.message || 'Execution failed.', 'error', 'Error');
-        label.textContent = 'Resolve & Index All';
-    } finally {
-        btn.disabled = false;
-    }
-}
-
-/* ─────────────── Gap Reconciliation Tool ─────────────── */
-let _gapReport = { missing: [], misplaced: [], present: [] };
-let _gapChannels = [];
-
-async function loadGapChannels() {
-    const list = document.getElementById('gap-channel-list');
-    const loading = document.getElementById('gap-channels-loading');
-    try {
-        const res = await fetch('/api/admin/tools/channels');
-        const data = await res.json();
-        const channels = (data && data.data) || [];
-        if (!channels.length) {
-            list.innerHTML = `<div class="hint">No AUTH channels configured. Add them in Settings.</div>`;
-            return;
-        }
-        _gapChannels = channels;
-        loading.style.display = 'none';
-        list.innerHTML = channels.map(c => `
-            <label class="chip" data-id="${escapeHtmlAttr(c.id)}">
-                <input type="checkbox" value="${escapeHtmlAttr(c.id)}" onchange="onGapChipChange(this)">
-                <span class="min-w-0">
-                    <span class="c-name block">${escapeHtml(c.name)}</span>
-                    <span class="c-id">${escapeHtml(c.id)}</span>
-                </span>
-            </label>
-        `).join('');
-    } catch (e) {
-        list.innerHTML = `<div class="hint" style="color:#ef4444">Failed to load channels.</div>`;
-    }
-}
-
-function onGapChipChange(input) {
-    input.closest('.chip').classList.toggle('selected', input.checked);
-}
-function selectAllGapChannels(state) {
-    document.querySelectorAll('#gap-channel-list input[type=checkbox]').forEach(cb => {
-        cb.checked = state;
-        onGapChipChange(cb);
-    });
-}
-function getSelectedGapChannels() {
-    return [...document.querySelectorAll('#gap-channel-list input[type=checkbox]:checked')].map(cb => cb.value);
-}
-
-async function runGapCheck() {
-    const channels = getSelectedGapChannels();
-    if (!channels.length) {
-        showToast('Select at least one channel to scan.', 'error', 'No channels');
-        return;
-    }
-    const btn = document.getElementById('gap-check-btn');
-    const box = document.getElementById('gap-report-box');
-    const titleEl = document.getElementById('gap-report-title');
-    const subEl = document.getElementById('gap-report-sub');
-
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Scanning Telegram…';
-    box.classList.add('hidden');
-    document.getElementById('gap-apply-btn').disabled = true;
-
-    try {
-        const res = await fetch('/api/admin/tools/gap/check', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ channels }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Gap check failed');
-
-        _gapReport = {
-            missing: data.missing_files || [],
-            misplaced: data.misplaced_files || [],
-            present: data.present_files || [],
-        };
-
-        titleEl.textContent = `Gap Report - ${data.total} files from ${data.channels_scanned} channel(s)`;
-        subEl.textContent = `${data.missing} missing · ${data.misplaced} misplaced · ${data.present} present`;
-        document.getElementById('gap-missing').textContent = data.missing;
-        document.getElementById('gap-misplaced').textContent = data.misplaced;
-        document.getElementById('gap-present').textContent = data.present;
-
-        renderGapLists();
-        box.classList.remove('hidden');
-        document.getElementById('gap-apply-btn').disabled = (_gapReport.missing.length + _gapReport.misplaced.length) === 0;
-
-        let msg = `Gap check complete: ${data.missing} missing, ${data.misplaced} misplaced (${data.total} files scanned).`;
-        if (data.scan_errors && data.scan_errors.length) {
-            msg += ` ${data.scan_errors.length} channel(s) had errors - see console.`;
-        }
-        showToast(msg, data.scan_errors && data.scan_errors.length ? 'warning' : 'success', 'Gap Reconciliation');
-    } catch (e) {
-        showToast(e.message || 'Gap check failed.', 'error', 'Gap Reconciliation');
-    } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> Check for Gaps';
-    }
-}
-
-function renderGapLists() {
-    const missingList = document.getElementById('gap-missing-list');
-    const misplacedList = document.getElementById('gap-misplaced-list');
-
-    missingList.innerHTML = '';
-    misplacedList.innerHTML = '';
-
-    if (_gapReport.missing.length) {
-        missingList.innerHTML = `
-            <div class="dead-row" style="background:rgba(239,68,68,0.08);border-color:rgba(239,68,68,0.2)">
-                <div style="flex:1;min-width:0"><strong style="color:#ef4444">MISSING - ${_gapReport.missing.length} file(s) not indexed</strong></div>
-            </div>
-            ${_gapReport.missing.map(r => `
-                <div class="dead-row">
-                    <span class="min-w-0 truncate">
-                        <i class="fa-solid fa-file-circle-question ba-no"></i>
-                        ${escapeHtml(r.title)}
-                        ${r.season !== null && r.episode !== null ? `<span class="c-id"> · S${r.season.toString().padStart(2,'0')}E${r.episode}</span>` : ''}
-                        <span class="c-id" style="font-size:0.65rem"> · ${escapeHtml(r.file_name)}</span>
-                    </span>
-                </div>
-            `).join('')}
-        `;
-    }
-
-    if (_gapReport.misplaced.length) {
-        misplacedList.innerHTML = `
-            <div class="dead-row" style="background:rgba(245,158,11,0.08);border-color:rgba(245,158,11,0.2)">
-                <div style="flex:1;min-width:0"><strong style="color:#f59e0b">MISPLACED - ${_gapReport.misplaced.length} file(s) wrong SxE in DB</strong></div>
-            </div>
-            ${_gapReport.misplaced.map(r => `
-                <div class="dead-row">
-                    <span class="min-w-0 truncate">
-                        <i class="fa-solid fa-arrow-right-arrow-left ba-warn"></i>
-                        ${escapeHtml(r.title)}
-                        ${r.season !== null && r.episode !== null ? `<span class="c-id"> · S${r.season.toString().padStart(2,'0')}E${r.episode}</span>` : ''}
-                        <span class="c-id" style="font-size:0.65rem"> · ${escapeHtml(r.file_name)}</span>
-                    </span>
-                </div>
-            `).join('')}
-        `;
-    }
-}
-
-async function applyGaps() {
-    const gaps = [..._gapReport.missing, ..._gapReport.misplaced];
-    if (!gaps.length) return;
-
-    const btn = document.getElementById('gap-apply-btn');
-    if (!confirm(`Index ${gaps.length} gap file(s) into MongoDB? Only gaps will be touched.`)) return;
-
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Indexing gaps…';
-
-    try {
-        const res = await fetch('/api/admin/tools/gap/apply', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ gaps }),
-        });
-        const data = await res.json();
-        if (data.status === 'success') {
-            showToast(`Indexed ${data.applied} gap file(s).`, 'success', 'Gap Apply');
-            btn.innerHTML = '<i class="fa-solid fa-check"></i> Indexed';
-            _gapReport.missing = [];
-            _gapReport.misplaced = [];
-            renderGapLists();
-            btn.disabled = true;
-        } else {
-            showToast(data.message || data.detail || 'Gap apply failed.', 'error', 'Gap Apply');
-        }
-    } catch (e) {
-        showToast('Network error during gap apply.', 'error', 'Gap Apply');
-    } finally {
-        btn.disabled = false;
-    }
-}
-
-function clearGapReport() {
-    _gapReport = { missing: [], misplaced: [], present: [] };
-    document.getElementById('gap-report-box').classList.add('hidden');
-    document.getElementById('gap-apply-btn').disabled = true;
-    document.getElementById('gap-missing-list').innerHTML = '';
-    document.getElementById('gap-misplaced-list').innerHTML = '';
-    showToast('Gap report cleared.', 'info', 'Gap Reconciliation');
-}
-
-/* ─────────────── Jellyfin & AniList Automated Sync Tool ─────────────── */
-async function startSyncAllServer() {
-    const btn = document.getElementById('sync-all-btn');
-    const pill = document.getElementById('jf-status-pill');
-    const targetDir = document.getElementById('jf-target-dir').value.trim() || './jellyfin_library';
-    const syncAnilist = document.getElementById('sync-anilist-check') ? document.getElementById('sync-anilist-check').checked : true;
-    const syncJellyfin = document.getElementById('sync-jellyfin-check') ? document.getElementById('sync-jellyfin-check').checked : true;
-    const statsBox = document.getElementById('jf-stats-box');
-
-    btn.disabled = true;
-    pill.className = 'status-pill status-running';
-    pill.textContent = 'Syncing All...';
-
-    try {
-        const res = await fetch('/api/tools/sync_all', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                target_dir: targetDir,
-                sync_anilist: syncAnilist,
-                sync_jellyfin: syncJellyfin
-            })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Full sync failed');
-
-        pill.className = 'status-pill status-idle';
-        pill.textContent = 'Completed';
-
-        const r = data.results || {};
-        const jf = r.jellyfin || {};
-        const al = r.anilist || {};
-
-        showToast(`Sync completed in ${r.elapsed_seconds || 0}s!`, 'success', 'Server Sync Complete');
-
-        if (statsBox) {
-            statsBox.style.display = 'block';
-            document.getElementById('jf-stats-title').textContent = `✓ Full Server Sync Complete (${r.elapsed_seconds || 0}s)`;
-            
-            let details = '';
-            if (al.updated_titles !== undefined) {
-                details += `• 🌟 AniList: Enriched ${al.updated_titles} anime titles (scanned ${al.scanned_titles})\n`;
-            }
-            if (jf.total_files !== undefined) {
-                details += `• 🎬 Jellyfin: Synced ${jf.total_files} files (${jf.strm_files} .strm, ${jf.nfo_files} .nfo)\n• Destination: ${jf.target_dir}`;
-            }
-            document.getElementById('jf-stats-detail').textContent = details || 'Sync completed successfully.';
-        }
-    } catch (e) {
-        pill.className = 'status-pill status-error';
-        pill.textContent = 'Error';
-        showToast(e.message || 'Sync failed', 'error', 'Sync Error');
-    } finally {
-        btn.disabled = false;
-    }
-}
-
-async function startJellyfinSync() {
-    const btn = document.getElementById('jf-sync-btn');
-    const pill = document.getElementById('jf-status-pill');
-    const targetDir = document.getElementById('jf-target-dir').value.trim() || './jellyfin_library';
-    const includeNfos = document.getElementById('jf-include-nfos').checked;
-    const statsBox = document.getElementById('jf-stats-box');
-
-    btn.disabled = true;
-    pill.className = 'status-pill status-running';
-    pill.textContent = 'Syncing...';
-
-    try {
-        const res = await fetch('/api/tools/jellyfin/sync', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                target_dir: targetDir,
-                include_nfos: includeNfos
-            })
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Jellyfin sync failed');
-
-        pill.className = 'status-pill status-idle';
-        pill.textContent = 'Completed';
-        showToast(`Synced ${data.stats.total_files} files to ${data.stats.target_dir}`, 'success', 'Jellyfin Sync Complete');
-
-        if (statsBox) {
-            statsBox.style.display = 'block';
-            document.getElementById('jf-stats-title').textContent = `✓ Successfully synced ${data.stats.total_files} files`;
-            document.getElementById('jf-stats-detail').textContent = `• STRM stream files: ${data.stats.strm_files} | • NFO metadata files: ${data.stats.nfo_files}\n• Destination: ${data.stats.target_dir}`;
-        }
-    } catch (e) {
-        pill.className = 'status-pill status-error';
-        pill.textContent = 'Error';
-        showToast(e.message || 'Sync failed', 'error', 'Jellyfin Sync Error');
-    } finally {
-        btn.disabled = false;
-    }
-}
-
-function downloadJellyfinZip() {
-    const includeNfos = document.getElementById('jf-include-nfos').checked;
-    const url = `/api/tools/jellyfin/download?include_nfos=${includeNfos}`;
-    window.location.href = url;
-}
-
 /* ─────────────── Nuvio & Stremio Integration ─────────────── */
 function getActiveManifestUrl() {
     return `${window.location.origin}/stremio/{{ owner_token }}/manifest.json`;
@@ -2402,19 +1592,8 @@ function escapeHtmlAttr(str) {
 }
 
 /* ─────────────── Init ─────────────── */
-['nyaa-start-msg', 'nyaa-end-msg'].forEach(id => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener('input', () => {
-        const val = el.value.trim();
-        if (val.includes('t.me/') || val.includes('tg://')) {
-            autoSelectChannelIfPresent('nyaa-channel', val);
-        }
-    });
-});
 loadManualSession();
 loadChannels();
-loadGapChannels();
 pollScan().then(() => {
     const pill = document.getElementById('scan-status-pill');
     if (pill.classList.contains('status-running')) startScanPolling();

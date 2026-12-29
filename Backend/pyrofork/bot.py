@@ -29,17 +29,19 @@ async def _restart(self) -> None:
 
 Session.restart = _restart
 
-# Primary bot client (loads plugins)
+# Primary client: the main bot (loads plugins), or in login mode the user's own
+# account (gets its session and handlers in clients.start_login)
 StreamBot = Client(
     name='bot',
     api_id=Telegram.API_ID,
     api_hash=Telegram.API_HASH,
-    bot_token=Telegram.BOT_TOKEN,
-    plugins={"root": "Backend/pyrofork/plugins"},
+    **({"in_memory": True, "device_model": "Telegram Stremio"} if Telegram.LOGIN_MODE else
+       {"bot_token": Telegram.BOT_TOKEN, "plugins": {"root": "Backend/pyrofork/plugins"}}),
     sleep_threshold=20,
     workers=6,
     max_concurrent_transmissions=10
 )
+StreamBot.username = None  # known once it has started
 
 USERBOT_CLIENT_INDEX = -1
 

@@ -14,3 +14,4 @@ aiofiles
 zstandard
 jinja2
 python-multipart
+itsdangerous

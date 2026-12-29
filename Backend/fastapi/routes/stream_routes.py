@@ -1,9 +1,11 @@
 import asyncio
 import math
 import mimetypes
+import re
 import secrets
 import time
 from collections import deque
+from contextlib import aclosing
 from contextvars import ContextVar
 from typing import Dict
 from urllib.error import HTTPError
@@ -21,7 +23,7 @@ from Backend.helper.personal import resolve_token, token_matches
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.edl import build_edl, joins
+from Backend.helper.edl import jumps, open_edl
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -379,17 +381,43 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
 @router.get("/edl/{token}/{id}/{name}")
 @router.head("/edl/{token}/{id}/{name}")
 async def edl_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
+    base = str(request.base_url).rstrip("/")
+    parts = (await decode_string(id))["parts"]
     try:
-        seams = await joins(id)
+        text = await open_edl(id, [f"{base}/dl/{token}/{await encode_string(p)}/video.mkv" for p in parts])
     except HTTPError as e:  # our own /dl refused the part, e.g. 404
         raise HTTPException(status_code=e.code, detail="A part of this file cannot be read")
     # byte-split pieces can't be chained; the plain joined link already handles them
-    if seams is None:
+    if text is None:
         return RedirectResponse(f"/dl/{token}/{id}/video.mkv")
-    base = str(request.base_url).rstrip("/")
-    parts = (await decode_string(id))["parts"]
-    text = build_edl([f"{base}/dl/{token}/{await encode_string(p)}/video.mkv" for p in parts], seams)
     return PlainResponse(content=text, media_type="text/plain")
+
+
+# The Nuvio Telegram app asks this while it plays an /edl link
+@router.get("/jumps/{token}/{id}")
+async def jumps_handler(token: str, id: str, token_data: dict = Depends(resolve_token)):
+    return {"jumps": await jumps(id)}
+
+
+# The bytes of an MKV file with the elements at `places` (offset, length) made empty ones of the same length. Players
+# skip them, some by reading them all, so they must not cost a download.
+async def hide_elements(read, start: int, end: int, places: list):
+    for offset, length in places:
+        if start < offset:
+            async with aclosing(await read(start, min(end, offset - 1))) as body:
+                async for chunk in body:
+                    yield chunk
+            start = offset
+        void = bytes([0xEC, 0x80 | length - 2]) if length < 128 else b"\xec\x01" + (length - 9).to_bytes(7, "big")
+        while start < min(end + 1, offset + length):
+            size = min(1024 * 1024, end + 1 - start, offset + length - start)
+            header = void[start - offset:][:size]
+            yield header + bytes(size - len(header))
+            start += size
+    if start <= end:
+        async with aclosing(await read(start, end)) as body:
+            async for chunk in body:
+                yield chunk
 
 
 # How the parts of the file behind a byte range line up with Telegram's chunk
@@ -409,9 +437,10 @@ def range_to_chunk_args(start: int, end: int, chunk_size: int = 1024 * 1024) -> 
 
 
 # Seek requests fetch in smaller pieces so the first frame lands faster;
-# linear playback keeps 1 MiB pieces for throughput.
+# linear playback keeps 1 MiB pieces for throughput. A seek within the first
+# one gets that piece too, as it is still in memory.
 def _chunk_size_for(start: int) -> int:
-    return 512 * 1024 if start > 0 else 1024 * 1024
+    return 512 * 1024 if start >= 1024 * 1024 else 1024 * 1024
 # Stream a single Telegram file, with optional multi-client parallelism
 async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str, token_data: dict = None, stream_id_hash: str = None):
     index, streamer, file_id = await _db_client(lambda s: s.get_file_properties(chat_id=chat_id, message_id=msg_id))
@@ -419,18 +448,11 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
     req_length = end - start + 1
-    chunk_size = _chunk_size_for(start)
-    chunk_args = range_to_chunk_args(start, end, chunk_size)
-    offset = chunk_args["offset"]
-    first_part_cut = chunk_args["first_part_cut"]
-    last_part_cut = chunk_args["last_part_cut"]
-    part_count = chunk_args["part_count"]
     file_name, mime_type = _resolve_filename_mime(file_id)
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
     if request.method == "HEAD":
         return PlainResponse(status_code=status, headers=headers)
 
-    stream_id = secrets.token_hex(8)
     decoded_name = unquote(request.path_params.get("name", ""))
     meta = {
         "title": decoded_name or file_name,
@@ -470,25 +492,30 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
                 LOGGER.debug("Userbot file_id fetch in media_streamer: %s", e)
 
     title_task = _stream_title_task(stream_id_hash, meta)
-    body_gen = await streamer.prefetch_stream(
-        file_id=file_id,
-        client_index=index,
-        offset=offset,
-        first_part_cut=first_part_cut,
-        last_part_cut=last_part_cut,
-        part_count=part_count,
-        chunk_size=chunk_size,
-        prefetch=prefetch_count,
-        stream_id=stream_id,
-        meta=meta,
-        parallelism=parallelism,
-        request=request,
-        chat_id=chat_id,
-        message_id=msg_id,
-        extra_clients=extra_clients_for_stream,
-        rewind_scope=token,
-        title_task=title_task,
-    )
+
+    async def read(first: int, last: int):
+        chunk_size = _chunk_size_for(first)
+        return await streamer.prefetch_stream(
+            file_id=file_id,
+            client_index=index,
+            **range_to_chunk_args(first, last, chunk_size),
+            chunk_size=chunk_size,
+            prefetch=prefetch_count,
+            meta=meta,
+            parallelism=parallelism,
+            request=request,
+            chat_id=chat_id,
+            message_id=msg_id,
+            extra_clients=extra_clients_for_stream,
+            rewind_scope=token,
+            title_task=title_task,
+        )
+
+    hidden = re.findall(r"(\d{1,9})-(\d{2,10})", request.query_params.get("hide", ""))  # see open_edl
+    if hidden:
+        body_gen = hide_elements(read, start, end, [(int(place), int(length)) for place, length in hidden])
+    else:
+        body_gen = await read(start, end)
 
     return StreamingResponse(body_gen, headers=headers, status_code=status, media_type=mime_type)
 

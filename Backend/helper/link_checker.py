@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from pyrogram.errors import FloodWait
 
@@ -13,7 +14,7 @@ BATCH_SIZE = 200
 
 # Background task that periodically flags dead Telegram links
 class DeadLinkChecker:
-    def __init__(self, db, app, check_interval_hours: int = 24):
+    def __init__(self, db, app, check_interval_hours: int = 24 * 7):
         self.db = db
         self.app = app
         self.check_interval_seconds = check_interval_hours * 3600
@@ -31,22 +32,32 @@ class DeadLinkChecker:
 
         while self.is_running:
             try:
-                LOGGER.info("Starting Dead Link Checker scan...")
-                await self._scan_all_media()
-                LOGGER.info("Dead Link Checker scan complete.")
+                await self._scan_if_due()
             except Exception as e:
                 LOGGER.error(f"Error in Dead Link Checker loop: {e}")
 
-            await asyncio.sleep(self.check_interval_seconds)
+            await asyncio.sleep(3600)
 
-    async def _scan_all_media(self):
+    # The time of the last full check is kept: the app is opened far more often than a check is needed, and a check
+    # makes Telegram slow down playback.
+    async def _scan_if_due(self):
+        state = self.db.dbs["tracking"]["state"]
+        last = await state.find_one({"_id": "link_check"}) or {}
+        if time.time() - last.get("at", 0) < self.check_interval_seconds:
+            return
+        LOGGER.info("Starting Dead Link Checker scan...")
+        if await self._scan_all_media():
+            await state.update_one({"_id": "link_check"}, {"$set": {"at": time.time()}}, upsert=True)
+            LOGGER.info("Dead Link Checker scan complete.")
+
+    async def _scan_all_media(self) -> bool:
         clients = list(multi_clients.values())
         if botmod.Userbot is not None and all(botmod.Userbot is not c for c in clients):
             clients.append(botmod.Userbot)
 
         if not clients:
             LOGGER.warning("No Telegram clients available for Dead Link Checker.")
-            return
+            return False
 
         for i in range(1, self.db.current_db_index + 1):
             for kind in ("movie", "tv"):
@@ -54,6 +65,7 @@ class DeadLinkChecker:
                     await self._scan_titles(clients, kind, i)
                 except Exception as e:
                     LOGGER.error(f"Error scanning {kind} titles in DB {i}: {e}")
+        return True
 
     async def _scan_titles(self, clients, kind: str, db_index: int):
         files = []  # (TMDB id, file, its Telegram messages)
@@ -86,10 +98,12 @@ class DeadLinkChecker:
 
         dead = set()
         locks = [asyncio.Lock() for _ in clients]
+        # An account reads without get_messages, which the bots need for opening files (see read_messages)
+        readers = [i for i, client in enumerate(clients) if client.me and not client.me.is_bot] or range(len(clients))
 
         async def check(number: int, chat: int, missing: list):
             readable = False
-            first = number % len(clients)  # the clients share the batches
+            first = readers[number % len(readers)]  # they share the batches; the others look for what is missing
             for i in [*range(first, len(clients)), *range(first)]:
                 async with locks[i]:
                     try:

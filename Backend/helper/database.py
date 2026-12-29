@@ -1,5 +1,5 @@
 import re
-from asyncio import Lock, create_task
+from asyncio import Lock, create_task, sleep
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,6 +19,7 @@ from Backend.logger import LOGGER
 
 # Saving a file reads its whole title, changes it and writes it back: one at a time, or the other file is lost
 library_lock = Lock()
+SAVE_SECONDS = 5
 
 
 def convert_objectid_to_str(document: Dict[str, Any]) -> Dict[str, Any]:
@@ -639,12 +640,22 @@ class Database:
             )
             return await self.update_tv_show(tv_show, status)
 
+    # Waits until the caller has saved the title, then deletes the message unless something still plays it: a file
+    # can be filed twice, e.g. by a wrong match that was corrected by hand
+    async def _delete_unused_message(self, channel: int, msg_id: int, label: str) -> None:
+        if Telegram.LOGIN_MODE:  # delete_message does nothing then
+            return
+        await sleep(SAVE_SECONDS)
+        chat_id = int(f"-100{channel}")
+        if await self.get_media_ids_by_part(channel, msg_id):
+            LOGGER.info(f"Keeping Telegram message {msg_id} in {chat_id}, it is still in the library: {label}")
+            return
+        LOGGER.info(f"Deleting Telegram message {msg_id} in {chat_id}: {label}")
+        await delete_message(chat_id, msg_id)
+
     async def _delete_split_part(self, part: dict) -> None:
         try:
-            chat_id = int(f"-100{part['chat_id']}")
-            msg_id = int(part["msg_id"])
-            LOGGER.info(f"Deleting Telegram message {msg_id} in {chat_id}: split part {part.get('part_number')}")
-            create_task(delete_message(chat_id, msg_id))
+            create_task(self._delete_unused_message(int(part["chat_id"]), int(part["msg_id"]), f"split part {part.get('part_number')}"))
         except Exception as e:
             LOGGER.error(f"Failed to delete split part message: {e}")
 
@@ -1385,10 +1396,7 @@ class Database:
                 for part in decoded["parts"]:
                     await self._delete_split_part(part)
                 return
-            chat_id = int(f"-100{decoded['chat_id']}")
-            msg_id = int(decoded["msg_id"])
-            LOGGER.info(f"Deleting Telegram message {msg_id} in {chat_id}: '{quality.get('name')}'")
-            create_task(delete_message(chat_id, msg_id))
+            create_task(self._delete_unused_message(int(decoded["chat_id"]), int(decoded["msg_id"]), f"'{quality.get('name')}'"))
         except Exception as e:
             LOGGER.error(f"Failed to queue file for deletion: {e}")
 

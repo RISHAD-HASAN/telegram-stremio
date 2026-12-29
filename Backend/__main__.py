@@ -120,7 +120,7 @@ async def start_services():
         await restart_notification()
         server_task = loop.create_task(server.serve(sockets=[server_socket]))
 
-        link_checker_task = DeadLinkChecker(db, app, check_interval_hours=24)
+        link_checker_task = DeadLinkChecker(db, app)
         loop.create_task(link_checker_task.start())
         loop.create_task(resume_pending([StreamBot, *botmod.multi_clients.values()]))
 

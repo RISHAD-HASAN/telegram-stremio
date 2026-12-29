@@ -774,10 +774,12 @@ _RES_BARE_TRAILING_RE = re.compile(
 )
 # Colour depth in any spelling: "10bit", "10-Bit", "10.bit", "10 bits"
 _BIT_DEPTH_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(?:8|10|12)[\s._-]?bits?(?![A-Za-z0-9])")
+# Video codec in any spelling: "H.264", "H 264", "h-265" (but not the end of "Bleach 264")
+_CODEC_RE = re.compile(r"(?i)(?<![a-z])[hx][\s._-]?26[45]")
 # Quality / codec / audio tokens
 _QUALITY_TOKEN_RE = re.compile(
     r"(?i)(?:\d{3,4}x\d{3,4}|web-?dl|blu-?ray|bluray|hdtv|hdrip|webrip|bdrip|brrip|"
-    r"x264|x265|h\.?264|h\.?265|hevc|avc|aac|"
+    r"x26[45]|hevc|avc|aac|"
     r"(?:ddp|dd\+?|e?ac-?3|dts(?:-?hd)?|truehd|atmos)\s*\d?(?:[\s.]\d)?|"
     r"(?<!\d)\d[\s.]\d(?!\d)|10bit|8bit|"
     r"multi(?:\s*audio)?|dual(?:\s*audio)?|esub|subs?|softsubs?|hardsubs?|"
@@ -846,7 +848,7 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
     cleaned = _RES_WITH_P_RE.sub(" ", cleaned)
     if not _RES_WITH_P_RE.search(name):
         cleaned = _RES_BARE_TRAILING_RE.sub(" ", cleaned)
-    cleaned = _BIT_DEPTH_RE.sub(" ", cleaned)
+    cleaned = _CODEC_RE.sub(" ", _BIT_DEPTH_RE.sub(" ", cleaned))
     cleaned = _QUALITY_TOKEN_RE.sub(" ", cleaned)
     # Strip years so 2021 is not treated as an episode
     cleaned = _YEAR_RE.sub(" ", cleaned)
@@ -870,7 +872,7 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
         return int(leading_zero[0])
 
     # 3. Number immediately following a dash or separator: "Bleach - 24 - Assemble!"
-    sep_m = re.search(r"(?i)[-–—]\s*0*(\d{1,4})\b", _BIT_DEPTH_RE.sub(" ", filename or ""))
+    sep_m = re.search(r"(?i)[-–—]\s*0*(\d{1,4})\b", _CODEC_RE.sub(" ", _BIT_DEPTH_RE.sub(" ", filename or "")))
     if sep_m:
         return int(sep_m.group(1))
 

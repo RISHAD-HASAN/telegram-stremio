@@ -7,7 +7,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 from Backend.helper.database import Database
 from Backend.helper.metadata.common import KITSU_CACHE
-from Backend.helper.metadata.parse import parse_media_name
+from Backend.helper.metadata.parse import extract_absolute_episode, parse_media_name
 from Backend.helper.metadata.providers import kitsu
 
 
@@ -20,6 +20,17 @@ from Backend.helper.metadata.providers import kitsu
 def test_the_year_is_not_part_of_the_title(name, title, year):
     parsed = parse_media_name(name)
     assert (parsed["title"], parsed["year"]) == (title, year)
+
+
+@pytest.mark.parametrize("name, episode", [
+    ("Before Sunrise 1995 1080p AMZN WEB-DL DDP2 0 H 264-GPRS.mkv", None),
+    ("Heat 1995 1080p WEB-DL H-264-GRP.mkv", None),
+    ("Heat 1995 1080p DDP5.1H.265-GRP.mkv", None),
+    ("Bleach 264 1080p H 265.mkv", 264),
+    ("Bleach.264.1080p.mkv", 264),
+])
+def test_the_codec_is_not_an_episode(name, episode):
+    assert extract_absolute_episode(name, parse_media_name(name)) == episode
 
 
 def film(number, year, **titles):

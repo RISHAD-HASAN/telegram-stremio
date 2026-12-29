@@ -8,14 +8,15 @@ from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 
 from Backend.fastapi.routes import api_routes
-from Backend.helper import custom_dl, pyro, scan_manager, subtitles
+from Backend.helper import custom_dl, database, pyro, scan_manager, subtitles
 from Backend.helper.database import Database
 from Backend.helper.metadata.providers import cinemeta, tvdb
 from Backend.helper.settings_manager import Settings, SettingsManager
 
 
 @pytest.fixture
-def db():
+def db(monkeypatch):
+    monkeypatch.setattr(database, "SAVE_SECONDS", 0)
     SettingsManager._current = Settings({"replace_mode": False, "duplicate_protection": False})
     client = AsyncMongoMockClient()
     db = Database.__new__(Database)
@@ -52,6 +53,49 @@ def test_same_name_and_year(db, kind, first, second, count):
         return await titles(db, kind)
 
     assert len(asyncio.run(run())) == count
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_file_filed_twice_is_deleted_with_its_last_title(db, monkeypatch, split):
+    gone = []
+
+    async def delete_message(chat_id, msg_id):
+        gone.append((chat_id, msg_id))
+    monkeypatch.setattr(database, "delete_message", delete_message)
+
+    async def run():
+        file = await scan_manager.encode_string({"chat_id": 1, "msg_id": 7})
+        part = {"group_key": "k", "part_number": 1} if split else {}
+        await save(db, {**info("tv", "tt1", 1, file), **part}, 7)  # the wrong match
+        await save(db, {**info("movie", "tt2", 2, file), **part}, 7)
+        await db.delete_document("tv", 1, 1)
+        await asyncio.sleep(0.1)  # the delete runs as its own task
+        assert gone == [] and len(await titles(db, "movie")) == 1 and await titles(db, "tv") == []
+        await db.delete_document("movie", 2, 1)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(run())
+    assert gone == [(-1001, 7)]
+
+
+def test_a_file_of_two_episodes_is_deleted_with_the_last_one(db, monkeypatch):
+    gone = []
+
+    async def delete_message(chat_id, msg_id):
+        gone.append(msg_id)
+    monkeypatch.setattr(database, "delete_message", delete_message)
+
+    async def run():
+        file = await scan_manager.encode_string({"chat_id": 1, "msg_id": 7})
+        for episode in (1, 2):
+            await save(db, {**info("tv", "tt1", 1, file), "episode_number": episode}, 7)
+        for episode in (1, 2):
+            assert gone == []
+            assert await db.delete_tv_episode(1, 1, 1, episode)
+            await asyncio.sleep(0.1)
+
+    asyncio.run(run())
+    assert gone == [7]
 
 
 def test_a_failed_merge_keeps_the_files(db, monkeypatch):

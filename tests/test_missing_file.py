@@ -37,7 +37,7 @@ def test_continuous_link(monkeypatch):
     def gone(link):
         raise HTTPError(link, 404, "Not Found", None, None)
 
-    monkeypatch.setattr(edl, "is_standalone", gone)
+    monkeypatch.setattr(edl, "read_head", gone)
     monkeypatch.setattr(edl, "db", SimpleNamespace(dbs={"tracking": AsyncMongoMockClient()["tracking"]}))
     parts = [{"chat_id": 1, "msg_id": 2}, {"chat_id": 1, "msg_id": 3}]
     assert client.head(url("edl", {"parts": parts})).status_code == 404

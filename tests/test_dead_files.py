@@ -7,6 +7,7 @@ import pytest
 from mongomock_motor import AsyncMongoMockClient
 
 from Backend.fastapi.routes.api_routes import pick_streams
+from Backend.helper import link_checker
 from Backend.helper.database import Database
 from Backend.helper.encrypt import encode_string
 from Backend.helper.link_checker import DeadLinkChecker
@@ -69,6 +70,24 @@ def test_only_files_that_nobody_can_read_are_dead(clients):
     assert asyncio.run(DeadLinkChecker(None, None)._dead_messages(clients, messages)) == {(1, 4)}
 
 
+def test_an_account_that_did_not_start_is_passed_over():
+    account, bot = Reader(False, {1}), Reader(True, {1})
+    account.me = None  # pyrogram knows it only after a start
+    account.get_chat_history = None
+    assert asyncio.run(DeadLinkChecker(None, None)._dead_messages([bot, account], {(1, 1), (1, 2)})) == {(1, 2)}
+
+
+def test_the_bots_only_look_for_what_the_account_misses():
+    bot, asked = Reader(True, {1, 3}), []
+
+    async def get_messages(chat_id, ids, replies):
+        asked.extend(ids)
+        return [bot.message(i) for i in ids]
+    bot.get_messages = get_messages
+    dead = DeadLinkChecker(None, None)._dead_messages([bot, Reader(False, {1})], {(1, 1), (1, 3), (1, 4)})
+    assert asyncio.run(dead) == {(1, 4)} and asked == [3, 4]
+
+
 def test_a_split_file_is_dead_without_one_part():
     async def go():
         parts = [{"chat_id": 1, "msg_id": 3}, {"chat_id": 1, "msg_id": 4}]
@@ -84,4 +103,30 @@ def test_a_split_file_is_dead_without_one_part():
         for kind in ("movie", "tv"):
             await checker._scan_titles([Reader(True, {3})], kind, 1)
         assert flagged == [("movie", 7, 1, split), ("tv", 8, 1, split)]
+    asyncio.run(go())
+
+
+def test_links_are_checked_once_a_week(monkeypatch):
+    async def go():
+        now, scans, connected = [1_000_000.0], [], [False]
+        monkeypatch.setattr(link_checker.time, "time", lambda: now[0])
+        tracking = AsyncMongoMockClient()["tracking"]
+
+        async def open_app(after_days):
+            async def scan():
+                scans.append(now[0])
+                return connected[0]
+
+            now[0] += after_days * 86400
+            checker = DeadLinkChecker(SimpleNamespace(dbs={"tracking": tracking}), None)
+            monkeypatch.setattr(checker, "_scan_all_media", scan)
+            await checker._scan_if_due()
+            return len(scans)
+
+        assert await open_app(0) == 1  # not logged in yet, so it does not count
+        connected[0] = True
+        assert await open_app(0) == 2
+        assert await open_app(1) == 2
+        assert await open_app(5.9) == 2
+        assert await open_app(0.2) == 3
     asyncio.run(go())

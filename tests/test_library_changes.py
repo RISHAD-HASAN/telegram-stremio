@@ -4,8 +4,10 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 
+from Backend.fastapi.routes import api_routes
 from Backend.helper import database, scan_manager
 from Backend.helper.database import Database
 from Backend.helper.encrypt import decode_string, encode_string
@@ -440,6 +442,35 @@ def test_the_rescan_purge_holds_the_lock(db, monkeypatch):
 
     asyncio.run(run())
     assert held == [True]
+
+
+def test_removing_a_channel_with_its_titles(db, monkeypatch):
+    manager = scan_manager.ScanManager()
+    manager._db = db
+    monkeypatch.setattr(api_routes, "scan_manager", manager)
+
+    async def run():
+        await save(db, 1)
+        await save(db, 2, kind="tv", imdb="tt2", tmdb=2)
+        await save(db, 3, imdb="tt3", tmdb=3)
+        other = await encode_string({"chat_id": 22222, "msg_id": 4})
+        await save(db, 4, imdb="tt3", tmdb=3, file=other)
+        manager.state["cursors"] = {"-1001": 9, "-10022222": 5}
+
+        with pytest.raises(HTTPException) as refused:  # still one of the channels
+            await api_routes.purge_channel_api({"channel": "-1001"})
+        assert refused.value.status_code == 409 and len(await docs(db)) == 2
+        with pytest.raises(HTTPException):
+            await api_routes.purge_channel_api({})
+
+        SettingsManager._current = Settings({"auth_channels": ["-10022222"]})
+        assert (await api_routes.purge_channel_api({"channel": "-1001"}))["purged"] == 3
+        assert manager.state["cursors"] == {"-10022222": 5}
+        assert not database.library_lock.locked()
+        return await docs(db), await docs(db, "tv"), other
+
+    movies, shows, other = asyncio.run(run())
+    assert [q["id"] for m in movies for q in m["telegram"]] == [other] and shows == []
 
 
 def edit(db, monkeypatch, lookup):

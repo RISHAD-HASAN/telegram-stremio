@@ -14,6 +14,7 @@ from Backend.helper.database import META_PROJECTION
 from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.analytics import client_ip_from, record_client
+from Backend.helper.edl import prepare
 from Backend.helper.personal import addon_token, addon_url, resolve_token
 from Backend.helper.encrypt import encode_string
 from Backend.helper.fanart import fanart_artwork
@@ -1597,5 +1598,6 @@ async def get_streams(
         if name_count[s["name"]] > 1 and SettingsManager.current().stream_formatter == "default":
             seen[s["name"]] = seen.get(s["name"], 0) + 1
             s["name"] = f"{s['name']} ({seen[s['name']]})"
+    prepare(streams[0]["url"].split("/")[-2])
     return {"streams": streams}
 

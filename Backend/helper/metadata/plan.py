@@ -13,6 +13,7 @@ from typing import Optional
 from Backend.helper.metadata.parse import (
     bundled_special_label,
     is_special_counter,
+    _SEASON_SUFFIX_RE,
     clean_anime_search_title,
     extract_absolute_episode,
     extract_episode_title,
@@ -130,15 +131,19 @@ def plan_media(
     elif season and not episode:
         # Ordinal season + bare episode number ("Tonikaku Kawaii 2nd
         # Season - 06"): the number is this season's episode, not a pack.
+        # The same after "S2", and after "III", "Cour 2" or "Part 2" if a
+        # dash, "Episode" or a leading zero marks the number.
         _ord_ep_m = re.search(
-            r"(?i)\b\d{1,2}(?:st|nd|rd|th)\s+(?:season|series)\s*[-._\s]*0*(\d{1,3})\b",
+            r"(?i)\b(?:(?:\d{1,2}(?:st|nd|rd|th)\s+(?:season|series)|s\d{1,2}(?=[-._\s]))[-._\s]*(?:e(?:p|pisode)?[.\s]*)?"
+            r"|(?:viii|vii|vi|iv|ix|iii|ii|(?:cour|part)\s*\d{1,2})[._\s]+(?:-\s*|(?:-\s*)?e(?:p|pisode)?[.\s]*|(?=0)))"
+            r"0*(\d{1,3})(?:v\d)?\b(?!\.\d(?!\d))",
             parse_target,
         )
         if _ord_ep_m and 0 < int(_ord_ep_m.group(1)) <= 999:
             episode = int(_ord_ep_m.group(1))
             parsed["episode"] = episode
             if title:
-                title = re.sub(rf"(?i)[\s\-_.]*0*{episode}[\s\-_.]*$", "", title).strip()
+                title = re.sub(rf"(?i)[\s\-_.]*(?:\be)?0*{episode}[\s\-_.]*$", "", title).strip()
         else:
             combined = {"season": season, "start": None, "end": None}
             episode = 1
@@ -190,7 +195,11 @@ def plan_media(
     if absolute and episode is not None:
         title = clean_anime_search_title(title, int(episode))
     else:
+        # "Rocky III (1982)", "Part 2 (2011)": the number is part of a film's title
+        suffix = _SEASON_SUFFIX_RE.search(title) if episode is None and plan["year"] else None
         title = clean_anime_search_title(title, None)
+        if suffix and not title.endswith(suffix.group().strip()):
+            title += suffix.group()
     # Separator dashes are layout ("Show - Subtitle"); hyphenated words stay.
     title = tidy_title_separators(title) or title
 

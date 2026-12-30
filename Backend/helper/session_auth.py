@@ -1,7 +1,8 @@
+import asyncio
 import secrets
 import time
 
-from pyrogram import Client
+from pyrogram import Client, raw
 from pyrogram.errors import (
     ApiIdInvalid,
     AuthKeyDuplicated,
@@ -24,6 +25,7 @@ from Backend.logger import LOGGER
 
 _PENDING = {}
 _PENDING_TTL = 600
+LOG_OUT_SECONDS = 5
 
 
 async def _cleanup_pending():
@@ -244,7 +246,21 @@ async def reconnect_session() -> dict:
     return {"ok": True}
 
 
+# Ends the login at Telegram too, so that it leaves the list of devices and a copy of it stops working. Only for a real
+# logout: closing the app, restarting and disconnecting keep the login.
+async def _log_out() -> None:
+    # Outside login mode client 0 is the main bot
+    client = botmod.multi_clients.get(0) if Telegram.LOGIN_MODE else botmod.Userbot
+    if client is None:
+        return
+    try:
+        await asyncio.wait_for(client.invoke(raw.functions.auth.LogOut()), LOG_OUT_SECONDS)
+    except Exception as e:
+        LOGGER.warning(f"[SESSION] Telegram did not end the login, remove it there under Settings > Devices: {e!r}")
+
+
 async def remove_session() -> dict:
-    await _deactivate()
+    await _log_out()
     await db.dbs["tracking"]["state"].delete_one({"_id": "user_session"})
+    await _deactivate()
     return {"ok": True}

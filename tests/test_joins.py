@@ -1,6 +1,7 @@
 """Split videos play as one: they start at once, the joins are found while they play and kept. Run: python -m pytest tests"""
 
 import asyncio
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -203,3 +204,144 @@ def test_the_end_is_read_again_only_when_that_can_help(monkeypatch, last_frames,
     monkeypatch.setattr(edl, "_probe", probe)
     assert edl._seam("current", "next") == seam
     assert len(tails) == reads
+
+
+def frame(track, time, data, group=False):
+    block = bytes([0x80 | track]) + time.to_bytes(2, "big", signed=True) + b"\x80" + data
+    return element("a0", element("a1", block)) if group else element("a3", block)
+
+
+def movie(clusters, duration, unit=1_000_000, shared_cue=True):
+    """`clusters` are (time, frames); each starts with a frame of the video track."""
+    def number(n):
+        return n.to_bytes(4, "big")
+
+    tracks = b"".join(element("ae", element("d7", bytes([n])) + element("83", bytes([t]))) for n, t in ((1, 1), (2, 2), (3, 17)))
+    info = element("2ad7b1", number(unit)) + element("4489", struct.pack(">d", duration))
+    start = 9 + 12 + len(element("114d9b74", element("4dbb", element("53ab", b"1234") + element("53ac", b"1234"))))
+    before = element("1549a966", info) + element("1654ae6b", tracks)
+    places, body, at = [], b"", start - 21 + len(before)
+    for time, frames in clusters:
+        places.append((time, at + len(body)))
+        body += element("1f43b675", element("e7", number(time)) + b"".join(frames))
+    cues = b"".join(element("bb", element("b3", number(time)) + b"".join(
+        element("b7", element("f7", bytes([track])) + element("f1", number(place)) + element("f0", b"\x0d"))
+        for track in ((1, 3) if shared_cue else (1,)))) for time, place in places)
+    seek = element("114d9b74", element("4dbb", element("53ab", bytes.fromhex("1c53bb6b")) + element("53ac", number(at + len(body)))))
+    return element("1a45dfa3", b"x") + element("18538067", seek + before + body + element("1c53bb6b", cues))
+
+
+@pytest.mark.parametrize("group", [False, True])
+@pytest.mark.parametrize("unit", [1_000_000, 100_000])
+def test_the_index_of_an_mkv_file_shows_where_the_next_part_begins(monkeypatch, group, unit):
+    ms = 1_000_000 // unit
+    big = b"picture" * 20_000  # longer than what is compared
+    files = {
+        "a": movie([(t * ms, [frame(1, 0, p, group)]) for t, p in ((0, b"first"), (5000, big), (9000, big[:-1]))], 10_000 * ms, unit),
+        "b": movie([(0, [frame(1, 0, big), frame(3, 0, b"text"), frame(2, 80 * ms, b"sound")])], 20_000 * ms, unit),
+        "c": movie([(0, [frame(1, 0, b"new scene"), frame(2, 0, b"sound")])], 5_000 * ms, unit),
+    }
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: files[url][start:start + length])
+    assert edl.find_seams(["a", "b", "c"]) == [pytest.approx((5.08, 0.08, 10.0)), pytest.approx((20.0, 0.0, 20.0))]
+
+
+def test_a_film_resumes_at_the_keyframe_before(library, monkeypatch):
+    part = movie([(t, [frame(1, 0, b"picture")]) for t in (0, 4000, 8000)], 10_000)
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: part[start:start + length])
+    monkeypatch.setattr(edl, "read_head", lambda url: part)
+
+    async def run():
+        single = await encode_string(PARTS[0])
+        assert [await edl.keyframe_before(single, t) for t in (3.9, 4.0, 9.5)] == [0, 4, 8]
+        assert await edl.keyframe_before(library, 9.5) == 9.5  # its joins are not known yet
+        await edl._store().insert_one({"_id": library, "seams": [[9.0, 0.5, 10.0]]})
+        # The second part begins at 9 s with its own 0.5 s: its keyframe at 4 s comes at 12.5 s
+        assert [await edl.keyframe_before(library, t) for t in (8.5, 10.0, 12.6)] == [8, 9, 12.5]
+
+    asyncio.run(run())
+
+
+def test_the_stretch_before_the_start_is_empty_for_a_moment(monkeypatch):
+    part = movie([(t, [frame(1, 0, b"picture")]) for t in range(0, 60_000, 5000)], 60_000)
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: part[start:start + length])
+    monkeypatch.setattr(edl, "read_head", lambda url: part)
+    monkeypatch.setattr(edl, "_skipped", {})
+    monkeypatch.setattr(edl, "_store", lambda: SimpleNamespace(find_one=lambda q: asyncio.sleep(0)))
+    monkeypatch.setattr(edl, "addon_token", lambda: "t")
+    single = asyncio.run(encode_string(PARTS[0]))
+    clusters = [cluster for _, cluster, _, kind in edl._index("", part) if kind == edl.VIDEO]
+
+    assert edl.skipped(single) == []
+    assert asyncio.run(edl.keyframe_before(single, 52.0)) == 50
+    places = edl.skipped(single)
+    # from 25 s, the last keyframe at least 22 s before the start, up to the keyframe before the start
+    assert [place for place, _ in places] == clusters[5:9] and sum(places[-1]) == clusters[9]
+
+    async def body(first, last):
+        yield part[first:last + 1]
+
+    async def read(first, last):
+        return body(first, last)
+
+    async def whole():
+        return b"".join([c async for c in stream_routes.hide_elements(read, 0, len(part) - 1, places)])
+
+    played = asyncio.run(whole())
+    assert len(played) == len(part) and played[clusters[9]:] == part[clusters[9]:]
+    assert [played[place] for place in clusters[4:10]] == [0x1F] + [0xEC] * 4 + [0x1F]
+
+    asyncio.run(edl.keyframe_before(single, 17.0))
+    assert [place for place, _ in edl.skipped(single)] == clusters[1:2]  # never the first one, which opens the file
+    asyncio.run(edl.keyframe_before(single, 1.0))
+    assert edl.skipped(single) == []
+
+    monkeypatch.setattr(edl, "SKIP_SECONDS", 0)
+    asyncio.run(edl.keyframe_before(single, 52.0))
+    assert edl.skipped(single) == []  # going back in the film shows it again
+
+
+def test_other_files_are_searched_with_ffprobe(library, monkeypatch):
+    def find(urls, how=edl._mkv_seam):
+        if how is edl._mkv_seam:
+            raise KeyError("no index")
+        return [(90.0, 0.5, 100.0)]
+
+    async def run():
+        monkeypatch.setattr(edl, "find_seams", find)
+        await edl.open_edl(library, ["a", "b"])
+        return await searched(library)
+
+    assert asyncio.run(run()) == [[90000, 100000, 100500]]
+
+
+def test_a_film_that_was_prepared_is_trimmed_at_the_first_play(library, monkeypatch):
+    read = []
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: read.append((start, length)))
+
+    async def run():
+        edl.prepare(library)
+        await asyncio.gather(*edl._warming)
+        await asyncio.gather(*edl._searches.values())
+        text = await edl.open_edl(library, ["a", "b"])
+        await asyncio.gather(*edl._warming)
+        return text, await edl.jumps(library)
+
+    text, jumps = asyncio.run(run())
+    assert "a,0.000,90.000," in text and jumps == []
+    assert (0, sum(fonts_of(mkv(b"same fonts")))) in read  # the fonts of the first part
+
+
+def test_a_single_file_is_prepared_and_errors_are_harmless(library, monkeypatch):
+    read = []
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: read.append(start))
+
+    async def run():
+        single = await encode_string(PARTS[0])
+        edl.prepare(single)
+        await asyncio.gather(*edl._warming)
+        monkeypatch.setattr(edl, "read_head", None)
+        edl.prepare(single)
+        await asyncio.gather(*edl._warming)
+
+    asyncio.run(run())
+    assert len(read) == 3  # the index, the first pictures, the fonts

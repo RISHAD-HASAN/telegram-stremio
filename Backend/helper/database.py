@@ -1603,15 +1603,15 @@ class Database:
 
     # Admin / Link Checker Methods
     @_changes_library
-    async def flag_dead_link(self, media_type: str, tmdb_id: int, db_index: int, quality_id: str) -> bool:
-        # Flag a specific telegram quality entry as is_dead=True
+    async def flag_dead_link(self, media_type: str, tmdb_id: int, db_index: int, quality_id: str, dead: bool = True) -> bool:
+        # Flag a specific telegram quality entry as is_dead=True, or take the flag back
         db_key = f"storage_{db_index}"
         
         if media_type == "movie":
             # Direct update in the telegram array for movies
             result = await self.dbs[db_key]["movie"].update_one(
                 {"tmdb_id": tmdb_id, "telegram.id": quality_id},
-                {"$set": {"telegram.$.is_dead": True}}
+                {"$set": {"telegram.$.is_dead": dead}}
             )
             return result.modified_count > 0
             
@@ -1627,7 +1627,7 @@ class Database:
                 for e_idx, episode in enumerate(season.get("episodes", [])):
                     for q_idx, quality in enumerate(episode.get("telegram", [])):
                         if quality.get("id") == quality_id:
-                            tv["seasons"][s_idx]["episodes"][e_idx]["telegram"][q_idx]["is_dead"] = True
+                            tv["seasons"][s_idx]["episodes"][e_idx]["telegram"][q_idx]["is_dead"] = dead
                             found = True
                             break
                     if found: break

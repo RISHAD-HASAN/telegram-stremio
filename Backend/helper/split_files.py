@@ -27,6 +27,12 @@ _HUMAN_PART_RE = re.compile(
     r"(?i)^[\s._\-\(\[]+(?:part|pt)\.?[\s._]+[1-9]\d?(?:\s*(?:of|/)\s*\d{1,2})?(?:[\]\)\s\-._]|$)"
 )
 
+# "Part 2 - 13" is a season part with its episode, "Part 2 (2011)" ends a film title
+_PART_OF_TITLE_RE = re.compile(
+    r"(?i)[\s._\-(\[]+(?:part|pt)\.?[\s._]+[1-9]\d?"
+    r"(?:\s+(?:-\s+(?:e(?:p|pisode)?\s*)?|e(?:p|pisode)?\s*)\d{1,3}(?:v\d)?(?!\w)|[\s._(\[]+(?:19|20)\d{2}(?!\w))"
+)
+
 
 def _is_episode_title_part(name: str, match: "re.Match") -> bool:
     if not _HUMAN_PART_RE.match(match.group(0)):
@@ -62,7 +68,7 @@ def _find_split_match(name: str) -> Optional[Tuple[int, int, int, Optional[str]]
     if m1:
         return m1.start(), m1.end(), int(m1.group(2)), m1.group(1)
     m2 = _GENERAL_PART_RE.search(name)
-    if m2 and _is_episode_title_part(name, m2):
+    if m2 and (_is_episode_title_part(name, m2) or _PART_OF_TITLE_RE.match(name, m2.start())):
         m2 = None
     if m2:
         part_num = int(m2.group(1))
@@ -122,6 +128,10 @@ _COMBINED_KEYWORD_RE = re.compile(r"\bcombined\b", re.IGNORECASE)
 _SINGLE_EPISODE_RE = re.compile(r"(?i)(?<![a-z0-9])s\d{1,2}[ ._-]*e\d{1,4}(?![a-z])")
 # "S02E" right before the first number of a range
 _SXXE_PREFIX_RE = re.compile(r"(?i)s\d{1,2}[ ._-]*e(?:p|pisode)?\s*0*$")
+# "S02", "Season 2", "Cour 2" or "Part 2" up to the first number of a range
+_SEASON_PREFIX_RE = re.compile(r"(?i)(?<![a-z0-9])(?:s|season|cour|part)[ ._]*\d{0,2}$")
+# "S01E01E02", "S01E01-E02-E03": every episode of the file is listed
+_CHAINED_EPISODES_RE = re.compile(r"(?i)(?<![a-z0-9])s0*(\d{1,3})[ ._-]*e0*(\d{1,4})(?:-?e0*(\d{1,4}))+(?![a-z0-9])")
 # Another episode number directly after the pair
 _RANGE_TAIL_EPISODE_RE = re.compile(r"(?i)^\s*(?:[-–—_]\s*)+(?:e(?:p|pisode)?\s*)?0*\d{1,4}(?![\dpx])")
 _RESOLUTION_VALUES = {240, 360, 480, 540, 576, 720, 1080, 1440, 2160, 4320}
@@ -142,6 +152,7 @@ def _is_real_range(name: str, match: "re.Match") -> bool:
         Title 17-26 - 01 (...)   the pair belongs to the title
         Show - 12 - 1080p        episode followed by the resolution
         2019-2021                years
+        S02 - 05                 season followed by its episode
     """
     whole = match.group(0)
     start, end = int(match.group(1)), int(match.group(2))
@@ -167,6 +178,8 @@ def _is_real_range(name: str, match: "re.Match") -> bool:
             return False
         if second_has_word:
             return False
+    if (spaced or second_has_e or second_has_word) and _SEASON_PREFIX_RE.search(head):
+        return False
 
     # Pair inside the title, real episode number after it
     if _RANGE_TAIL_EPISODE_RE.match(after):
@@ -182,6 +195,10 @@ def _is_real_range(name: str, match: "re.Match") -> bool:
 def parse_combined_episodes(filename: str) -> Optional[dict]:
     if not filename:
         return None
+
+    chain = _CHAINED_EPISODES_RE.search(filename)
+    if chain and 1 <= int(chain.group(2)) < int(chain.group(3)):
+        return {"season": int(chain.group(1)), "start": int(chain.group(2)), "end": int(chain.group(3))}
 
     for match in _COMBINED_EPISODES_RE.finditer(filename):
         start, end = int(match.group(1)), int(match.group(2))
@@ -206,7 +223,7 @@ def parse_combined_episodes(filename: str) -> Optional[dict]:
 def combined_name_key(filename: str) -> str:
     if not filename:
         return ""
-    name = _COMBINED_EPISODES_RE.sub("", filename)
+    name = _COMBINED_EPISODES_RE.sub("", _CHAINED_EPISODES_RE.sub("", filename))
     name = _COMBINED_KEYWORD_RE.sub("", name)
     return re.sub(r"[\s._-]+", " ", name).strip().lower()
 

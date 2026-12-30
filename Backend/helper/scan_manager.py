@@ -636,6 +636,14 @@ class ScanManager:
             if chats and 0 in multi_clients:
                 await self.start(multi_clients[0], chats)
 
+    # Takes the files of a channel that is no longer scanned out of the library; Telegram keeps them
+    async def remove_channel(self, channel: str) -> int:
+        async with self._scan_new_lock:  # scan_new ends the scan that may still read this channel
+            self.state["cursors"].pop(channel, None)  # if it is added again, it is read from its first message
+            await self._persist()
+            async with library_lock:
+                return await self._purge_channel_entries(int(channel.replace("-100", "")))
+
     async def _probe_last_message_id(self, client, chat_id: int):
         # A bot cannot read history, so it posts and deletes a message. A user's
         # account can, and must never post in the chat.

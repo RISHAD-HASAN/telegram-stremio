@@ -8,6 +8,7 @@ import PTN
 from guessit import guessit as _guessit
 
 from Backend.helper.metadata.common import COMBINED_EPISODE_BASE, COMBINED_SEASON, first
+from Backend.helper.name_cleaning import strip_hashtags
 from Backend.helper.split_files import parse_combined_episodes, parse_split_info, strip_part_suffix
 from Backend.logger import LOGGER
 
@@ -28,6 +29,8 @@ ROMAN_NUMS = {
     "i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5,
     "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
 }
+# "Rocky III (1982)", "Part 2 2011": with a year and no episode after it, the number belongs to a film
+_NOT_A_FILM = r"(?!(?!.*(?:\s-\s*|\bE|\s0)\d).*[\s._(\[](?:19|20)\d{2}(?!\w))"
 # With the word "season" in front, even single-letter numerals (i, v, x) are
 # unambiguous, so the full roman range is accepted here.
 _ROMAN_SEASON_KW_RE = re.compile(
@@ -37,14 +40,16 @@ _ROMAN_SEASON_KW_RE = re.compile(
 # Standalone I/V/X are ordinary title letters: "To Be Hero X" is a title, not
 # season 10, and "... and I" / "V for Vendetta" are not season markers either.
 _ROMAN_SEASON_BARE_RE = re.compile(
-    r"(?i)\b(viii|vii|vi|iv|ix|iii|ii)\b(?!\s*x\s*\d)"
+    r"(?i)\b(viii|vii|vi|iv|ix|iii|ii)\b(?!\s*x\s*\d)" + _NOT_A_FILM
 )
 _ORDINAL_SEASON_RE = re.compile(
     r"(?i)\b(\d{1,2})(?:st|nd|rd|th)\s+season\b"
 )
 _PART_SEASON_RE = re.compile(
-    r"(?i)\b(?:part|cour)\s*0*(\d{1,2})\b"
+    r"(?i)\b(?:part|cour)\s*0*(\d{1,2})\b" + _NOT_A_FILM
 )
+# "S02" without an episode ("Show S02 1080p")
+_BARE_SEASON_RE = re.compile(r"(?i)(?<![a-z0-9])S0*(\d{1,2})(?![a-z0-9])")
 _R_SEASON_RE = re.compile(
     r"(?i)\bR(\d{1,2})\b"
 )
@@ -85,7 +90,7 @@ def _clean_pre_normalizations(name: str) -> str:
     if not name:
         return ""
     # Strip Telegram hashtags (e.g. #anime #1080p #dual_audio)
-    name = re.sub(r"#\w+", " ", name)
+    name = strip_hashtags(name)
     # Strip Telegram channel watermarks and usernames (e.g. @AnimeChannel)
     name = re.sub(r"@[\w_]+", " ", name)
     # Split glued release + resolution tags (e.g. BD1080p -> 1080p, WEBRip720p -> 720p)
@@ -120,7 +125,8 @@ def _clean_pre_normalizations(name: str) -> str:
     name = re.sub(r"(?i)(?:^|\s)S\s+E0*(\d{1,3})\b", r" S00E\1", name)
     # 8. S<n> / R<n> / Season <n> followed by episode e.g. "R2 01" -> "S02E01", "S2 07" -> "S02E07", "Season 2 08" -> "S02E08"
     name = re.sub(
-        r"(?i)(?:^|\s)(?:S|R|Season\s*)0*(\d{1,2})\s*[-_.]?\s*(?:E0*(\d{1,3})|0*(\d{1,3}))\b",
+        # (?!\d) keeps "S02" whole; "5.1" is an audio layout
+        r"(?i)(?:^|\s)(?:S|R|Season\s*)0*(\d{1,2})(?!\d)\s*[-_.]?\s*(?:E0*(\d{1,3})|0*(\d{1,3})(?!\.\d(?!\d)))\b",
         lambda m: f" S{int(m.group(1)):02d}E{int(m.group(2) or m.group(3)):02d}",
         name
     )
@@ -531,6 +537,36 @@ def _normalize_quality(name: str, quality) -> Optional[str]:
     return quality
 
 
+# "2012 (2009)", "2001 A Space Odyssey 1968", "Wonder Woman 1984 2020": a year in the title, then the release year
+_YEAR_TITLE_RE = re.compile(
+    r"^\s*((?:19|20)\d{2}(?!\w).*?|.*?\b(?:19|20)\d{2})[\s._(\[]+((?:19|20)\d{2})(?!\w)"
+)
+# "Elite Temporada 1 Episodio 3" / "Loki S01" left at the end of a title
+_TITLE_EPISODE_TAIL_RE = re.compile(
+    r"(?i)(?<=\w)[\s._-]+(?:S\d{1,2}|(?:temporada|temp|cap[íi]tulo|cap|episodio)[\s._-]*\d{1,3})\b.*$"
+)
+_LANGUAGE_WORDS = (
+    "hindi|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|gujarati|urdu|english|japanese|korean|"
+    "chinese|french|spanish|german|italian|russian|portuguese|arabic|turkish|dubbed|dual|multi|audio"
+)
+
+
+def _title_with_hyphen(name: str, title: Optional[str]) -> Optional[str]:
+    """Whole title when PTN took all after its hyphen for the release group ("Spider-Man (2002)" -> "Spider")."""
+    def words(text):
+        return re.sub(r"[\W_]+", " ", text).strip()
+
+    cut = name.rfind("-")
+    if not title or not re.match(r"\w-\w", name[max(cut - 1, 0):]) or words(name[:cut]) != words(title):
+        return title
+    # "Suzume-GRP.mkv": one last word can be a real group
+    if re.fullmatch(r"\w+(?:\.[A-Za-z]\w{1,3})?", name[cut + 1:]):
+        return title
+    # A letter in place of the hyphens keeps PTN from splitting there
+    whole = PTN.parse(re.sub(r"(?<=\w)-(?=\w)", "\u02bc", name)).get("title")
+    return whole.replace("\u02bc", "-").strip(" .") if whole else title
+
+
 def parse_media_name(name: str) -> dict:
     name = _strip_crc32(name)
     name = _clean_pre_normalizations(name)
@@ -551,7 +587,10 @@ def parse_media_name(name: str) -> dict:
         "excess": ptn.get("excess"),
     }
 
-    parsed["title"] = _restore_title_decimals(name, parsed.get("title"))
+    parsed["title"] = _restore_title_decimals(name, _title_with_hyphen(sanitized_name, parsed.get("title")))
+    if parsed["episode"] is None and (year_title := _YEAR_TITLE_RE.match(name)):
+        parsed["title"] = re.sub(r"[\s.]+", " ", year_title.group(1)).strip(" -")
+        parsed["year"] = int(year_title.group(2))
 
     # PTN mistakes a WxH resolution (1920x1080, 1280x720) for an NxNN season
     # (S20, S80) and drops 3+-digit episodes (S01E100 lands in excess), which
@@ -598,6 +637,8 @@ def parse_media_name(name: str) -> dict:
             parsed["season"] = parsed["season"][0]
         m = _ORDINAL_SEASON_RE.search(name)
         if m:
+            parsed["season"] = int(m.group(1))
+        elif parsed.get("episode") is None and (m := _BARE_SEASON_RE.search(name)):
             parsed["season"] = int(m.group(1))
         elif _R_SEASON_RE.search(name):
             parsed["season"] = int(_R_SEASON_RE.search(name).group(1))
@@ -738,7 +779,11 @@ def parse_media_name(name: str) -> dict:
 
     # PTN knows no years from 2020 on and leaves them in the title ("Suzume 2022")
     if parsed["title"] and parsed["year"]:
-        parsed["title"] = re.sub(rf"(?<=\w)\W+{parsed['year']}$", "", parsed["title"])
+        parsed["title"] = re.sub(
+            rf"(?i)(?<=\w)\W+{parsed['year']}(?:\W+(?:{_LANGUAGE_WORDS}))*$", "", parsed["title"]
+        )
+    if parsed["title"] and parsed["season"] is not None:
+        parsed["title"] = _TITLE_EPISODE_TAIL_RE.sub("", parsed["title"])
 
     if title_missing:
         parsed["title"] = None
@@ -791,7 +836,7 @@ _RELEASE_GROUP_RE = re.compile(r"\[[^\]]{1,40}\]")
 _TITLE_ABS_EP_RE = re.compile(
     r"(?i)^(?P<title>.+?)\s*[-–—]?\s*0*(?P<ep>\d{2,4})\s*$"
 )
-_YEAR_RE = re.compile(r"(?:^|[\s._\-(])((?:19|20)\d{2})(?:[\s._\-)]|$)")
+_YEAR_RE = re.compile(r"(?:^|[\s._\-(])((?:19|20)\d{2})(?=[\s._\-)]|$)")
 # Numbered title units where leading number is part of show name (e.g. "5 Centimeters per Second", "100 Meters", "91 Days", "3-gatsu no Lion")
 _TITLE_UNITS_RE = re.compile(
     r"(?i)\b\d+\s*(?:centimeters?|cm|meters?|meter|m|days?|toubun|nin|hours?|minutes?|percent|%|leaf|clover|bullets?|princes?|kingdoms?|wars?|deadly\s+sins?|tails?|witches|kanojo|gatsu|round|seconds?)\b"
@@ -818,7 +863,7 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
         if parsed.get("season") is not None:
             return None
 
-    clean_fn = re.sub(r"#\w+", " ", filename or "")
+    clean_fn = strip_hashtags(filename or "")
     clean_fn = re.sub(r"@[\w_]+", " ", clean_fn)
 
     if _SEASON_EP_RE.search(clean_fn):
@@ -894,9 +939,12 @@ def extract_absolute_episode(filename: str, parsed: dict | None = None) -> int |
 
     # Prefer 3-4 digit token (typical anime absolute e.g. 110, 190, 366); else last remaining
     three_digit = [n for n in candidates if n >= 100]
-    if three_digit:
-        return three_digit[-1]
-    return candidates[-1]
+    number = three_digit[-1] if three_digit else candidates[-1]
+    # A plain number before the release year belongs to a film: "Toy Story 3 (2010)", "Pushpa 2 The Rule 2024".
+    # From 100 on it is an episode of a long show: "One Piece 1015 (2022)".
+    if number < 100 and re.search(rf"(?<!\d){number}(?!\d).*?[\s._(\[-](?:19|20)\d{{2}}(?=[\s._)\]-]|$)", name):
+        return None
+    return number
 
 
 _STUDIO_PREFIX_RE = re.compile(
@@ -969,6 +1017,8 @@ def clean_anime_search_title(title: str, absolute_ep: int | None = None) -> str:
             t = real_title
         else:
             t = f"{prefix} {real_title}"
+    # "Studio Ghibli - Spirited Away"; the other studios are also plain words ("Bones", "Trigger")
+    t = re.sub(r"(?i)^(?:studio\s+ghibli|ghibli|makoto\s+shinkai|disney|pixar)\s+[-–—]\s+(?=[a-z])", "", t)
 
     # Strip special tags: - OVA 01, - Special 01, - SP01, - S00E01, etc.
     t = re.sub(
@@ -1012,7 +1062,7 @@ def clean_anime_search_title(title: str, absolute_ep: int | None = None) -> str:
             t,
         ).strip()
 
-    t = re.sub(r"(?i)\s*[-–—]?\s*\b(?:e|ep|episode|cap[íi]tulo|cap)\s*$", "", t).strip()
+    t = re.sub(r"(?i)\s+(?:[-–—]\s*)?\b(?:e|ep|episode|cap[íi]tulo|cap)\s*$", "", t).strip()
     t = re.sub(r"\s*[-–—:]\s*$", "", t).strip()
     # Trailing "SP" tag
     t = re.sub(r"\s+[-–—]?\s*SP$", "", t).strip() if len(t.split()) >= 3 else t

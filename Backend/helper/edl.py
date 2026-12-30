@@ -2,8 +2,10 @@
 import asyncio
 import json
 import shutil
+import struct
 import subprocess
 import sys
+import time as clock
 from concurrent.futures import ThreadPoolExecutor
 from urllib.request import Request, urlopen
 
@@ -15,17 +17,26 @@ from Backend.logger import LOGGER
 
 # The Nuvio app brings its own; elsewhere it comes from PATH
 FFPROBE = shutil.which("ffprobe", path=getattr(sys, "_MEIPASS", None))
-SEARCH_DELAY = 60  # seconds: the start of playback gets the connection for itself
+SKIP_SECONDS = 10  # how long a resumed film has a gap before its start
+SEARCH_DELAY = 60  # seconds before a search with ffprobe: the start of playback gets the connection for itself
+
+ANDROID = hasattr(sys, "getandroidapilevel")
 
 _locks: dict = {}
 _searches: dict = {}  # stream id: the running search for its joins
 _warming: set = set()
+_skipped: dict = {}  # id of a file: (places a resuming player gets empty, until when)
 _untrimmed: dict = {}  # stream id: whether it was last opened without its joins
 
 
 # Names of MKV elements
 EBML, SEGMENT, SEEK_HEAD, CLUSTER = (bytes.fromhex(x) for x in ("1a45dfa3", "18538067", "114d9b74", "1f43b675"))
 CUES, ATTACHMENTS, SEEK_ID, SEEK_POSITION = (bytes.fromhex(x) for x in ("1c53bb6b", "1941a469", "53ab", "53ac"))
+INFO, TIME_UNIT, DURATION, TRACKS, TRACK = (bytes.fromhex(x) for x in ("1549a966", "2ad7b1", "4489", "1654ae6b", "ae"))
+TRACK_NUMBER, TRACK_TYPE, CUE, CUE_TIME, CUE_PLACE = (bytes.fromhex(x) for x in ("d7", "83", "bb", "b3", "b7"))
+CUE_TRACK, CUE_CLUSTER, CUE_BLOCK, CLUSTER_TIME = (bytes.fromhex(x) for x in ("f7", "f1", "f0", "e7"))
+SIMPLE_BLOCK, BLOCK_GROUP, BLOCK = (bytes.fromhex(x) for x in ("a3", "a0", "a1"))
+VIDEO, AUDIO = 1, 2
 
 
 def _read(url: str, start: int, length: int) -> bytes:
@@ -120,10 +131,113 @@ def _seam(cur: str, nxt: str) -> tuple:
     return duration, 0.0, duration  # they don't overlap
 
 
+def _children(data: bytes) -> list:
+    return [(name, data[content:end]) for name, _, content, end in _elements(data)]
+
+
+def _number(data: bytes) -> int:
+    return int.from_bytes(data, "big")
+
+
+# (seconds per time unit, length in seconds, {track: type}, offset that the index counts from) of an MKV file
+def _read_info(head: bytes) -> tuple:
+    base, info, types = 0, {}, {}
+    for name, _, content, end in _elements(head) if head.startswith(EBML) else ():
+        if name == SEGMENT:
+            base = content
+        elif name == INFO:
+            info = dict(_children(head[content:end]))
+        elif name == TRACKS:
+            tracks = [dict(_children(data)) for kind, data in _children(head[content:end]) if kind == TRACK]
+            types = {_number(track[TRACK_NUMBER]): _number(track[TRACK_TYPE]) for track in tracks}
+    unit = _number(info.get(TIME_UNIT, b"\x0f\x42\x40")) / 1e9
+    return unit, struct.unpack(">f" if len(info[DURATION]) == 4 else ">d", info[DURATION])[0] * unit, types, base
+
+
+# (type of the track, time, (length, first 64 KiB)) of the frames in `data`, which starts at a cluster or inside one
+def _frames(data: bytes, types: dict):
+    time = 0
+    for name, _, content, end in _elements(data):
+        if name == CLUSTER:
+            yield from _frames(data[content:end], types)
+        elif name == CLUSTER_TIME:
+            time = _number(data[content:end])
+        elif name in (SIMPLE_BLOCK, BLOCK_GROUP):
+            if name == BLOCK_GROUP:
+                _, _, at, stop = next(e for e in _elements(data[content:end]) if e[0] == BLOCK)
+                content, end = content + at, content + stop
+            block = data[content:min(end, content + 65536)]
+            if len(block) == min(end - content, 65536):  # else `data` ends too early in this frame
+                size = 9 - block[0].bit_length()
+                yield (types.get(_number(block[:size]) & (1 << 7 * size) - 1),
+                       time + int.from_bytes(block[size:size + 2], "big", signed=True),
+                       (end - content, block[size + 3:]))
+
+
+# Where the pictures of an MKV file start, after its fonts
+def _first_cluster(url: str, data: bytes) -> int:
+    base = 0
+    for _ in range(5):
+        after = 0
+        for name, start, _, end in _elements(data):
+            if name == CLUSTER:
+                return base + start
+            if name != SEGMENT:
+                after = end
+        base += after
+        data = _read(url, base, 65536)
+    raise ValueError("no pictures found")
+
+
+# (time in seconds, offset of its cluster, offset inside that, type of the track) of the entries in the index of an MKV file
+def _index(url: str, head: bytes) -> list:
+    unit, _, types, base = _read_info(head)
+    index = read_layout(head)["cues"]
+    data = _read(url, index, 1 << 20)
+    end = next(_elements(data))[3]
+    if end > len(data):
+        data = _read(url, index, end)
+    found = []
+    for cue in (_children(data) for name, data in _children(_children(data)[0][1]) if name == CUE):
+        time = _number(dict(cue)[CUE_TIME]) * unit
+        for place in (dict(_children(data)) for name, data in cue if name == CUE_PLACE):  # one for each track
+            found.append((time, base + _number(place[CUE_CLUSTER]), _number(place.get(CUE_BLOCK, b"")),
+                          types.get(_number(place[CUE_TRACK]))))
+    return found
+
+
+# What _seam finds, for MKV files and without ffprobe: `nxt` begins with a keyframe, and the index of `cur` knows where
+# its own keyframes are. That takes a few MB instead of the last minute, and works on Android.
+def _mkv_seam(cur: str, nxt: str) -> tuple:
+    head, next_head = read_head(cur), read_head(nxt)
+    _, duration, types, _ = _read_info(head)
+    next_unit, _, next_types, _ = _read_info(next_head)
+    first = _first_cluster(nxt, next_head)
+    for size in (1 << 20, 8 << 20):  # the first picture can be so big that the audio is not in the first MB
+        frames = list(_frames(_read(nxt, first, size), next_types))
+        audio = next((time for kind, time, _ in frames if kind == AUDIO), None)
+        if audio is not None:
+            break
+    video, picture = next((time, frame) for kind, time, frame in frames if kind == VIDEO)
+    begin = (video if audio is None else audio) * next_unit
+
+    keyframes = [entry[:3] for entry in _index(cur, head) if entry[3] == VIDEO]
+    if not keyframes:
+        raise ValueError("no pictures in the index")
+    for time, cluster, block in reversed(keyframes[-16:]):
+        if time < duration - 60:
+            break
+        content = next(_elements(_read(cur, cluster, 16)))[2]
+        kind, _, frame = next(_frames(_read(cur, cluster + content + block, 256 * 1024), types))
+        if frame == picture:
+            return time + begin - video * next_unit, begin, duration
+    return duration, 0.0, duration  # they don't overlap
+
+
 # One seam per pair of neighbours
-def find_seams(urls: list) -> list:
+def find_seams(urls: list, find=_mkv_seam) -> list:
     with ThreadPoolExecutor(3) as pool:
-        return list(pool.map(_seam, urls, urls[1:]))
+        return list(pool.map(find, urls, urls[1:]))
 
 
 # The seams of a split file, or None when its parts only play joined byte by byte.
@@ -131,18 +245,23 @@ def _store():
     return db.dbs["tracking"]["joins"]
 
 
-# ffprobe reads through this server itself
+# The parts are read through this server itself
 async def _own_urls(stream_id: str) -> list:
     base = f"http://127.0.0.1:{Telegram.PORT}/dl/{addon_token()}"
-    return [f"{base}/{await encode_string(p)}/video.mkv" for p in (await decode_string(stream_id))["parts"]]
+    decoded = await decode_string(stream_id)
+    return [f"{base}/{await encode_string(p)}/video.mkv" for p in decoded.get("parts") or [decoded]]
 
 
-# Finding the joins reads for up to a minute from Telegram, so playback starts without them and they are kept.
+# Playback does not wait for the joins; they are kept for the next time.
 async def _search(stream_id: str, layouts: list) -> None:
-    await asyncio.sleep(SEARCH_DELAY)
     try:
         urls = [_without_fonts(url, layout) for url, layout in zip(await _own_urls(stream_id), layouts)]
-        seams = await asyncio.to_thread(find_seams, urls)
+        try:
+            seams = await asyncio.to_thread(find_seams, urls)
+        except Exception as e:  # e.g. MP4: ffprobe reads up to the last minute of each part
+            LOGGER.info(f"[EDL] joins not found in the index: {e!r}")
+            await asyncio.sleep(SEARCH_DELAY)
+            seams = await asyncio.to_thread(find_seams, urls, _seam)
         await _store().update_one({"_id": stream_id}, {"$set": {"seams": seams}}, upsert=True)
     except Exception as e:  # e.g. ffprobe missing: the next play tries again
         LOGGER.warning(f"[EDL] joins not trimmed: {e}")
@@ -150,8 +269,8 @@ async def _search(stream_id: str, layouts: list) -> None:
         del _searches[stream_id]
 
 
-# The mpv timeline of a split file, or None when its parts are byte-split pieces of one file
-async def open_edl(stream_id: str, part_urls: list) -> str | None:
+# (the joins, or None for byte-split pieces of one file, or ... while they are not known; the layouts of the parts)
+async def _open(stream_id: str) -> tuple:
     async with _locks.setdefault(stream_id, asyncio.Lock()):
         known = await _store().find_one({"_id": stream_id}) or {}
         own_urls = await _own_urls(stream_id)
@@ -161,21 +280,94 @@ async def open_edl(stream_id: str, part_urls: list) -> str | None:
             await _store().update_one({"_id": stream_id}, {"$set": found}, upsert=True)
             known |= found
     seams, layouts = known.get("seams", ...), known.get("layouts")
-    if seams is None:
-        return None
-    task = asyncio.create_task(_warm(own_urls, layouts))
+    if seams is not None:
+        _keep(_warm(own_urls, layouts))
+        if seams is ... and stream_id not in _searches:
+            _searches[stream_id] = asyncio.create_task(_search(stream_id, layouts))
+    return seams, layouts
+
+
+def _keep(work) -> None:
+    task = asyncio.create_task(work)
     _warming.add(task)
     task.add_done_callback(_warming.discard)
+
+
+# Reads the start of a file while the user still looks at the list of streams, so that it opens faster
+async def _prepare(stream_id: str) -> None:
+    try:
+        urls = await _own_urls(stream_id)
+        if len(urls) > 1:
+            layouts = (await _open(stream_id))[1]
+        else:
+            layouts = [read_layout(await asyncio.to_thread(read_head, urls[0]))]
+            await _warm(urls, layouts)
+        if layouts and layouts[0]["fonts"] and not ANDROID:  # up to 45 MB: too much for mobile data
+            await asyncio.to_thread(_read, urls[0], 0, sum(layouts[0]["fonts"]))
+    except Exception as e:
+        LOGGER.info(f"[EDL] not prepared: {e!r}")
+
+
+def prepare(stream_id: str) -> None:
+    _keep(_prepare(stream_id))
+
+
+# The mpv timeline of a split file, or None when its parts are byte-split pieces of one file
+async def open_edl(stream_id: str, part_urls: list) -> str | None:
+    seams, layouts = await _open(stream_id)
+    if seams is None:
+        return None
     _untrimmed[stream_id] = seams is ...
     if seams is ...:
         seams = [None] * (len(part_urls) - 1)
-        if stream_id not in _searches:
-            _searches[stream_id] = asyncio.create_task(_search(stream_id, layouts))
     # the parts of a split file carry the same fonts, so the player needs only those of the first one
     sizes = [layout["fonts"] and layout["fonts"][1] for layout in layouts]
     urls = [_without_fonts(url, layout) if n and size == sizes[0] else url
             for n, (url, layout, size) in enumerate(zip(part_urls, layouts, sizes))]
     return build_edl(urls, seams)
+
+
+# The last keyframe up to `position` (seconds in the whole film). A player that starts between two keyframes first loads
+# everything from the one before, up to 10 s of film. And when a subtitle is picked while it opens, mpv goes back 11 s
+# and loads up to 20 s again, so for the first moments that stretch is empty (see skipped).
+async def keyframe_before(stream_id: str, position: float) -> float:
+    seams = ((await _store().find_one({"_id": stream_id})) or {}).get("seams") or []
+    urls = await _own_urls(stream_id)
+    if len(urls) != len(seams) + 1:
+        return position  # nobody knows yet in which part it is
+    begun = begin = 0  # where the part starts in the film, and in itself
+    number = 0
+    for stop, next_begin, _ in seams:
+        if position < begun + stop - begin:
+            break
+        begun, begin, number = begun + stop - begin, next_begin, number + 1
+    url = urls[number]
+
+    def find() -> float:
+        index = _index(url, read_head(url))
+        times = [time for time, _, _, kind in index if kind == VIDEO and time <= position - begun + begin]
+        if not times:
+            return position
+        # mpv looks for subtitles up to 10 s before the 11 s
+        first = max((time for time in times if time <= times[-1] - 22), default=0)
+        # after going back, mpv sometimes fails to decode up to the second keyframe: it must not be what the user sees
+        # The first cluster stays: it is read when the file is opened.
+        clusters = sorted({cluster for time, cluster, *_ in index
+                           if first <= time <= times[-2:][0] and cluster > index[0][1]})
+        gap = [(here, following - here) for here, following in zip(clusters, clusters[1:])]
+        _skipped[url.split("/")[-2]] = gap, clock.monotonic() + SKIP_SECONDS
+        return begun + max(times[-1] - begin, 0)
+    return await asyncio.to_thread(find)
+
+
+# The places (offset, length) of a file that a player which resumes it now gets empty. Each begins where the index points
+# to, as a player starts to read there. Going back in the film later loads the real pictures.
+def skipped(file_id: str) -> list:
+    gap, until = _skipped.get(file_id, ((), 0))
+    if clock.monotonic() < until:
+        return list(gap)
+    _skipped.pop(file_id, None)
+    return []
 
 
 # What plays twice in a file that was opened before its joins were found (ms): [start, end, where the same pictures

@@ -18,7 +18,7 @@ def status(path, **kw):
 
 
 def test_links_need_the_secret_token():
-    for path in ("/stremio/me/manifest.json", "/dl/me/x/v.mkv", "/sub/me/x/s.srt", "/edl/me/x/v.mkv", "/jumps/me/x",
+    for path in ("/stremio/me/manifest.json", "/dl/me/x/v.mkv", "/sub/me/x/s.srt", "/edl/me/x/v.mkv", "/jumps/me/x", "/keyframe/me/x?at=1",
                  "/thumb/x", "/thumb/x?k=me"):
         assert status(path) == 403, path
     # past the check: the id itself is rejected, before any Telegram call

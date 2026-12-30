@@ -1573,6 +1573,16 @@ async def reset_scan_api(payload: Optional[dict] = None) -> dict:
     return {"status": "success", **result}
 
 
+# Take the files of a channel that was removed in the settings out of the library
+async def purge_channel_api(payload: dict) -> dict:
+    channel = str(payload.get("channel") or "")
+    if not re.fullmatch(r"-100\d+", channel):
+        raise HTTPException(status_code=400, detail="'channel' must be a channel ID in -100xxxxxxxxxx format.")
+    if channel in SettingsManager.current().auth_channels:
+        raise HTTPException(status_code=409, detail="Remove the channel in the settings first.")
+    return {"status": "success", "purged": await scan_manager.remove_channel(channel)}
+
+
 async def scan_status_api() -> dict:
     return {"status": "success", "data": scan_manager.get_status()}
 

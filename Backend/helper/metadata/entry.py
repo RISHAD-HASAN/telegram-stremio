@@ -374,6 +374,14 @@ async def _resolve_plan(
                 if result:
                     result["absolute_episode"] = int(episode)
                     result["episode_number"] = int(episode)
+            # "Toy Story 3 1080p" reads as an episode; a film whose title has that number is the better guess
+            film_title = str(plan["parsed"].get("title") or "")
+            if result is None and absolute and re.search(rf"(?:^|\w ){int(episode)}\b", film_title):
+                film = await resolve_movie(
+                    film_title, encoded_string, year=year, quality=quality, default_id=default_id
+                )
+                if film and re.search(rf"\b{int(episode)}\b", film.get("title") or ""):
+                    result = film
             # If season 0 special / OVA failed to resolve as TV series, try standalone anime movie / movie
             if result is None and season == 0:
                 LOGGER.info(f"[SPECIAL] S00 TV miss for '{title}' -> trying as movie/standalone")

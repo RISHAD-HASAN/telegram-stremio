@@ -8,10 +8,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
-from Backend import __version__
+from Backend import __version__, db
 from Backend.config import Telegram
 from Backend.helper.exceptions import FileNotFound
+from Backend.helper.link_checker import DeadLinkChecker
 from Backend.helper.metadata.same_anime import mal_video_ids, same_anime
 from Backend.helper.personal import addon_url
 from Backend.helper.settings_manager import SettingsManager
@@ -59,6 +61,7 @@ from Backend.fastapi.routes.api_routes import (
     list_media_api,
     manual_add_media_api,
     resolve_manual_metadata_api,
+    purge_channel_api,
     purge_dead_links_api,
     purge_duplicates_api,
     resolve_telegram_api,
@@ -657,6 +660,10 @@ async def admin_tools(request: Request, _: bool = Depends(require_auth)):
 async def tools_channels(_: bool = Depends(require_auth)):
     return await get_tools_channels_api()
 
+@app.post("/api/admin/tools/channels/purge")
+async def tools_purge_channel(payload: dict, _: bool = Depends(require_auth)):
+    return await purge_channel_api(payload)
+
 @app.get("/api/admin/tools/bot-admin/scan")
 async def tools_bot_admin_scan(_: bool = Depends(require_auth)):
     return await bot_admin_scan_api()
@@ -744,7 +751,9 @@ if Telegram.APP_KEY:
 # The Telegram post behind a link was deleted or holds no media
 @app.exception_handler(FileNotFound)
 async def missing_file_handler(request: Request, exc: FileNotFound):
-    return JSONResponse(status_code=404, content={"detail": "This file is no longer on Telegram"})
+    stream_id = request.path_params.get("id")
+    check = BackgroundTask(DeadLinkChecker(db, app).check_played, stream_id) if stream_id else None
+    return JSONResponse(status_code=404, content={"detail": "This file is no longer on Telegram"}, background=check)
 
 
 @app.exception_handler(401)

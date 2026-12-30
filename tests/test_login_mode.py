@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from mongomock_motor import AsyncMongoMockClient
 from pyrogram import raw
 from pyrogram.errors import AuthKeyDuplicated, AuthKeyUnregistered, PeerIdInvalid
 
@@ -139,6 +140,73 @@ def test_logging_in_and_out(monkeypatch):
 
     asyncio.run(run())
     assert steps == ["one", "chats", "scan", "stopped", "two", "chats", "scan", "stopped"]
+
+
+@pytest.fixture
+def live_login(monkeypatch):
+    """A running login that notes what happens to it; `answer` is what Telegram does when it is told to log out."""
+    login = SimpleNamespace(steps=[], answer=None)
+
+    class User(Account):
+        async def invoke(self, query):
+            login.steps.append(type(query).__name__)
+            if login.answer:
+                await login.answer()
+
+        async def stop(self):
+            login.steps.append("stopped")
+
+    async def stored():
+        return await state.find_one({"_id": "user_session"})
+
+    state = AsyncMongoMockClient()["tracking"]["state"]
+    asyncio.run(state.insert_one({"_id": "user_session", "session": "s", "active": True}))
+    login.stored = lambda: asyncio.run(stored())
+    monkeypatch.setattr(session_auth, "db", SimpleNamespace(dbs={"tracking": {"state": state}}))
+    monkeypatch.setattr(session_auth, "LOG_OUT_SECONDS", 0.05)
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+    clients.multi_clients[0] = User(False)
+    yield login
+    clients.multi_clients.clear()
+
+
+async def offline():
+    raise ConnectionError("offline")
+
+
+@pytest.mark.parametrize("answer", [None, offline, lambda: asyncio.sleep(60)])
+def test_a_logout_ends_the_login_at_telegram_too(live_login, answer):
+    live_login.answer = answer
+    asyncio.run(asyncio.wait_for(session_auth.remove_session(), 5))
+    assert live_login.steps == ["LogOut", "stopped"] and live_login.stored() is None
+
+
+def test_stopping_and_disconnecting_keep_the_login_at_telegram(live_login):
+    asyncio.run(session_auth.disconnect_session())
+    assert live_login.steps == ["stopped"] and live_login.stored()["session"] == "s"
+
+
+def test_an_end_of_login_at_the_start_sends_no_logout(live_login, monkeypatch):
+    user = clients.multi_clients.pop(0)  # it is registered only once it works
+
+    async def refused(_):
+        raise AuthKeyUnregistered()
+
+    async def session():
+        return "s"
+
+    monkeypatch.setattr(clients, "StreamBot", user)
+    monkeypatch.setattr(clients, "start_login", refused)
+    monkeypatch.setattr(session_auth, "get_active_session_string", session)
+    asyncio.run(session_auth.start_stored_login())
+    assert live_login.steps == []
+
+
+def test_the_main_bot_is_never_logged_out(live_login, monkeypatch):
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", False)
+    monkeypatch.setattr(bot, "Userbot", None)
+    asyncio.run(session_auth.remove_session())
+    assert live_login.steps == [] and live_login.stored() is None
 
 
 def test_library_changes_leave_the_users_messages_alone(monkeypatch):

@@ -11,6 +11,7 @@ from pyrogram.errors import AuthBytesInvalid
 from Backend.fastapi.main import app
 from Backend.fastapi.routes import stream_routes
 from Backend.helper import custom_dl, personal
+from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ByteStreamer
 from Backend.helper.database import Database
 from Backend.helper.encrypt import encode_string
@@ -256,6 +257,42 @@ def test_close_does_not_stop_a_running_stream():
         async for chunk in body:
             got += len(chunk)
         assert got == size
+
+    asyncio.run(run())
+
+
+def test_two_streams_share_what_they_download_at_the_same_time(monkeypatch):
+    monkeypatch.setattr(custom_dl, "_RECENT_CHUNKS", BoundedDict(64))
+    size, asked = 3 * 1024 * 1024, []
+
+    class Session:
+        async def send(self, request):
+            asked.append(request.offset)
+            await _sleep(0.05)
+            return SimpleNamespace(bytes=bytes(size - request.offset if size - request.offset < request.limit else request.limit))
+
+    async def run():
+        streamers = [ByteStreamer(quiet(bot())) for _ in range(2)]
+        file_id = SimpleNamespace(dc_id=4, media_id=1, file_size=size, access_hash=1, file_reference=b"", thumbnail_size="")
+
+        async def open_stream(streamer):
+            streamer.client.media_sessions[4] = Session()
+            return await streamer.prefetch_stream(
+                file_id, 0, 0, 0, 1024 * 1024, 3, 1024 * 1024, prefetch=3, parallelism=3, report_playback=False,
+                chat_id=1, message_id=2, rewind_scope="t",
+            )
+
+        async def read(body):
+            return sum([len(chunk) async for chunk in body])
+
+        first, second = [await open_stream(s) for s in streamers]
+        reading = asyncio.create_task(read(second))
+        stopped = asyncio.create_task(read(first))
+        await _sleep(0.02)
+        stopped.cancel()  # the other one goes on
+        assert await reading == size
+        assert sorted(asked) == [0, 1024 * 1024, 2 * 1024 * 1024]
+        assert not ByteStreamer._pending_page_reads
 
     asyncio.run(run())
 

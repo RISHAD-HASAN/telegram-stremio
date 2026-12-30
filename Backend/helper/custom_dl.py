@@ -2,6 +2,7 @@ import asyncio
 import random
 import re
 import secrets
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine
@@ -29,9 +30,10 @@ STALE_STREAM_IDLE = 180
 _STALE_CLEANER_STARTED = False
 _MULTI_READ_AHEAD_CHUNKS = 16
 
-# Keep at most 64 MiB of recently fetched Direct chunks per process.
-_RECENT_CHUNKS = BoundedDict(64)
-_RECENT_CHUNK_TTL = 45
+# Keep at most 128 MiB of recently fetched Direct chunks per process, 64 MiB on a phone. What edl.prepare read must
+# still be there when the user has chosen a stream.
+_RECENT_CHUNKS = BoundedDict(64 if hasattr(sys, "getandroidapilevel") else 128)
+_RECENT_CHUNK_TTL = 300
 _SPLIT_TYPES = BoundedDict(128)
 _CONTAINER_PROBE_BYTES = 4096
 _CONTAINER_PROBE_TIMEOUT = 1.0
@@ -96,13 +98,13 @@ class ByteStreamer:
     CHUNK_SIZE = 1024 * 1024
     CLEAN_INTERVAL = 30 * 60
     _instances: Dict[int, "ByteStreamer"] = {}
+    _pending_page_reads: dict[tuple, _PendingPageRead] = {}  # of all clients
 
     def __init__(self, client: Client, client_index: int = -1):
         self.client = client
         self.client_index = client_index
         self._file_id_cache = BoundedDict(2000)
         self._session_lock = asyncio.Lock()
-        self._pending_page_reads: dict[tuple, _PendingPageRead] = {}
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
         self._tasks = [
@@ -326,12 +328,11 @@ class ByteStreamer:
                     _RECENT_CHUNKS[cache_key] = cached
                     return seq_idx, cached[1]
 
-            if cache_key is not None and part_count == 1 and len(session_pool) == 1:
-                # A probe can outlive the request that started it when another
-                # request for the same token, media page, and session joins.
-                key = (*cache_key, id(media_session))
+            if cache_key is not None:
+                # A download can outlive the request that started it when another
+                # request for the same token and media page joins.
                 return seq_idx, await self._share_page_read(
-                    key, lambda: download_chunk(seq_idx, off, cache_key, shared=True),
+                    cache_key, lambda: download_chunk(seq_idx, off, cache_key, shared=True),
                 )
             return seq_idx, await download_chunk(seq_idx, off, cache_key)
 

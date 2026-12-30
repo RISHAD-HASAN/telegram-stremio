@@ -23,7 +23,7 @@ from Backend.helper.personal import resolve_token, token_matches
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.edl import jumps, open_edl
+from Backend.helper.edl import jumps, keyframe_before, open_edl, skipped
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -130,7 +130,8 @@ async def decay_client_failures() -> None:
 
 # Parallelism/prefetch factor scaled by the number of clients
 def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
-    parallelism = 4 if Telegram.LOGIN_MODE else min(max(math.ceil(client_count / 5), 2), 6)
+    # Telegram takes about 0.3 s to answer, so 4 requests at once would hold a fast line back to 7 MB/s after a jump
+    parallelism = 8 if Telegram.LOGIN_MODE else min(max(math.ceil(client_count / 5), 2), 6)
     prefetch = 8
     return parallelism, prefetch
 
@@ -433,6 +434,17 @@ async def jumps_handler(token: str, id: str, token_data: dict = Depends(resolve_
     return {"jumps": await jumps(id)}
 
 
+# The app asks this before it resumes a video at `at` (ms)
+@router.get("/keyframe/{token}/{id}")
+async def keyframe_handler(token: str, id: str, at: int, token_data: dict = Depends(resolve_token)):
+    try:
+        # 1 ms later, because a player that is asked for a moment before the keyframe goes to the one before it
+        return {"at": min(at, int(await keyframe_before(id, at / 1000) * 1000) + 1)}
+    except Exception as e:  # e.g. MP4
+        LOGGER.info(f"[EDL] no keyframe found: {e!r}")
+        return {"at": at}
+
+
 # The bytes of an MKV file with the elements at `places` (offset, length) made empty ones of the same length. Players
 # skip them, some by reading them all, so they must not cost a download.
 async def hide_elements(read, start: int, end: int, places: list):
@@ -546,8 +558,9 @@ async def media_streamer(request: Request, chat_id: int, msg_id: int, token: str
         )
 
     hidden = re.findall(r"(\d{1,9})-(\d{2,10})", request.query_params.get("hide", ""))  # see open_edl
-    if hidden:
-        body_gen = hide_elements(read, start, end, [(int(place), int(length)) for place, length in hidden])
+    places = sorted([(int(place), int(length)) for place, length in hidden] + skipped(stream_id_hash))
+    if places:
+        body_gen = hide_elements(read, start, end, places)
     else:
         body_gen = await read(start, end)
 

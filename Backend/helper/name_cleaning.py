@@ -118,6 +118,12 @@ def _strip_domain(match: re.Match) -> str:
     return " "
 
 
+def strip_hashtags(text: str) -> str:
+    """Remove hashtags, but keep "#45" after the title as the episode number "E45"."""
+    text = re.sub(r"^([^\d#]*[^\W\d][^\d#]*)#(?!(?:240|360|480|540|576|720)\b)(\d{1,3})\b", r"\1E\2", text)
+    return re.sub(r"#\w+", " ", text)
+
+
 def fold_to_ascii(text: str) -> str:
     """Map look-alike punctuation and accented letters to ASCII ("Pokémon" -> "Pokemon")."""
     if not text:
@@ -138,7 +144,7 @@ def clean_filename(filename: str) -> str:
     # not leave fragments behind; callers read ids from the raw caption.
     filename = remove_urls(filename)
     filename = _WWW_DOMAIN_PATTERN.sub(" ", filename)
-    filename = re.sub(r"#\w+", " ", filename)
+    filename = strip_hashtags(filename)
 
     # Emoji
     filename = _EMOJI_PATTERN.sub(" ", filename)

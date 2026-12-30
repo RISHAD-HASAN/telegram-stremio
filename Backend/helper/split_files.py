@@ -209,3 +209,21 @@ def combined_name_key(filename: str) -> str:
     name = _COMBINED_EPISODES_RE.sub("", filename)
     name = _COMBINED_KEYWORD_RE.sub("", name)
     return re.sub(r"[\s._-]+", " ", name).strip().lower()
+
+
+# True when the message carries a streamable video or a split-archive part
+def is_supported_media(message) -> bool:
+    if message.video:
+        return True
+    if message.document:
+        mime_type = message.document.mime_type or ""
+        if mime_type.startswith("video/"):
+            return True
+        candidate = message.caption or message.document.file_name or ""
+        if parse_split_info(candidate):
+            return True
+        # Single (non-split) STORED zip archives containing a video
+        name = (message.document.file_name or candidate or "").lower()
+        if name.endswith(".zip") and not parse_split_info(name):
+            return True
+    return False

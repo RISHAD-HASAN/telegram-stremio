@@ -488,21 +488,12 @@ def parse_size_to_bytes(size_str: str) -> int:
 
 
 def get_resolution_priority(stream_name: str) -> int:
-    resolution_map = {
-        "2160p": 2160, "4k": 2160, "uhd": 2160,
-        "1080p": 1080, "fhd": 1080,
-        "720p": 720, "hd": 720,
-        "480p": 480, "sd": 480,
-        "360p": 360,
-    }
     lowered = stream_name.lower()
-    for res_key, res_value in resolution_map.items():
-        if res_key in lowered:
-            return res_value
+    # A height number beats the words: "480p HDRip" is 480p, not "hd".
     # Other heights ("576p", "540p", "480i", "1440p") go to the nearest tier.
-    height_m = re.search(r"(?<!\d)(\d{3,4})[pi](?![a-z0-9])", lowered)
+    height_m = re.search(r"(?<!\d)(?:(2160|1080|720|480|360)p|(\d{3,4})[pi](?:\d{2,3})?(?![a-z0-9]))", lowered)
     if height_m:
-        height = int(height_m.group(1))
+        height = int(height_m.group(1) or height_m.group(2))
         if height >= 2000:
             return 2160
         if height >= 1000:
@@ -512,6 +503,9 @@ def get_resolution_priority(stream_name: str) -> int:
         if height >= 400:
             return 480
         return 360
+    for word, value in (("4k", 2160), ("uhd", 2160), ("fhd", 1080), ("hd", 720), ("sd", 480)):
+        if word in lowered:
+            return value
     return 1
 
 

@@ -38,6 +38,7 @@ ANIBRIDGE_MIN_URL = (
 )
 
 _TTL_SECONDS = 24 * 3600
+_RETRY_SECONDS = 600  # pause after a load that got nothing
 
 _CACHE_DIR = os.environ.get(
     "EPISODE_MAPS_CACHE",
@@ -65,10 +66,12 @@ class AnimeListEntry:
 _anime_lists: Dict[int, AnimeListEntry] = {}
 _anime_lists_by_imdb: Dict[str, List[AnimeListEntry]] = {}
 _anime_lists_loaded_at: float = 0.0
+_anime_lists_failed_at: float = float("-inf")
 _anime_lists_lock = asyncio.Lock()
 
 _anibridge: dict = {}
 _anibridge_loaded_at: float = 0.0
+_anibridge_failed_at: float = float("-inf")
 _anibridge_lock = asyncio.Lock()
 
 _client: Optional[httpx.AsyncClient] = None
@@ -90,12 +93,12 @@ def _ensure_cache_dir() -> None:
         pass
 
 
-def _read_disk(name: str) -> Optional[bytes]:
+def _read_disk(name: str, any_age: bool = False) -> Optional[bytes]:
     path = os.path.join(_CACHE_DIR, name)
     try:
         if not os.path.isfile(path):
             return None
-        if time.time() - os.path.getmtime(path) > _TTL_SECONDS:
+        if not any_age and time.time() - os.path.getmtime(path) > _TTL_SECONDS:
             return None
         with open(path, "rb") as f:
             return f.read()
@@ -242,9 +245,11 @@ def _rebuild_imdb_index(parsed: Dict[int, AnimeListEntry]) -> Dict[str, List[Ani
 
 
 async def ensure_anime_lists() -> Dict[int, AnimeListEntry]:
-    global _anime_lists, _anime_lists_by_imdb, _anime_lists_loaded_at
+    global _anime_lists, _anime_lists_by_imdb, _anime_lists_loaded_at, _anime_lists_failed_at
     async with _anime_lists_lock:
         if _anime_lists and (time.time() - _anime_lists_loaded_at) < _TTL_SECONDS:
+            return _anime_lists
+        if time.monotonic() - _anime_lists_failed_at < _RETRY_SECONDS:
             return _anime_lists
 
         raw = _read_disk("anime-list-master.xml")
@@ -260,17 +265,20 @@ async def ensure_anime_lists() -> Dict[int, AnimeListEntry]:
                     )
             except Exception as e:
                 LOGGER.warning(f"[EP_MAPS] Anime-Lists download failed: {e}")
+            if raw is None and not _anime_lists:
+                raw = _read_disk("anime-list-master.xml", any_age=True)
 
-        if raw:
-            parsed = _parse_anime_lists_xml(raw)
-            if parsed:
-                _anime_lists = parsed
-                _anime_lists_by_imdb = _rebuild_imdb_index(parsed)
-                _anime_lists_loaded_at = time.time()
-                LOGGER.info(
-                    f"[EP_MAPS] Anime-Lists loaded: {len(parsed)} entries, "
-                    f"{len(_anime_lists_by_imdb)} imdb keys"
-                )
+        parsed = _parse_anime_lists_xml(raw) if raw else {}
+        if parsed:
+            _anime_lists = parsed
+            _anime_lists_by_imdb = _rebuild_imdb_index(parsed)
+            _anime_lists_loaded_at = time.time()
+            LOGGER.info(
+                f"[EP_MAPS] Anime-Lists loaded: {len(parsed)} entries, "
+                f"{len(_anime_lists_by_imdb)} imdb keys"
+            )
+        else:
+            _anime_lists_failed_at = time.monotonic()
         return _anime_lists
 
 
@@ -436,13 +444,25 @@ def _descriptor_parts(desc: str) -> Tuple[str, str, Optional[str]]:
     return provider, id_, scope
 
 
+def _unpack_zst(raw: Optional[bytes]) -> Optional[dict]:
+    if not raw:
+        return None
+    try:
+        import zstandard as zstd
+        dctx = zstd.ZstdDecompressor()
+        return json.loads(dctx.decompress(raw))
+    except Exception:
+        return None
+
+
 async def ensure_anibridge() -> dict:
-    global _anibridge, _anibridge_loaded_at
+    global _anibridge, _anibridge_loaded_at, _anibridge_failed_at
     async with _anibridge_lock:
         if _anibridge and (time.time() - _anibridge_loaded_at) < _TTL_SECONDS:
             return _anibridge
+        if time.monotonic() - _anibridge_failed_at < _RETRY_SECONDS:
+            return _anibridge
 
-        data = None
         raw = _read_disk("mappings.json.zst")
         if raw is None:
             try:
@@ -454,14 +474,7 @@ async def ensure_anibridge() -> dict:
             except Exception as e:
                 LOGGER.debug(f"[EP_MAPS] anibridge zst download failed: {e}")
 
-        if raw:
-            try:
-                import zstandard as zstd
-                dctx = zstd.ZstdDecompressor()
-                data = json.loads(dctx.decompress(raw))
-            except Exception:
-                data = None
-
+        data = _unpack_zst(raw)
         if data is None:
             raw_json = _read_disk("mappings.min.json")
             if raw_json is None:
@@ -476,6 +489,10 @@ async def ensure_anibridge() -> dict:
                         )
                 except Exception as e:
                     LOGGER.warning(f"[EP_MAPS] anibridge JSON download failed: {e}")
+                if raw_json is None and not _anibridge:
+                    data = _unpack_zst(_read_disk("mappings.json.zst", any_age=True))
+                    if data is None:
+                        raw_json = _read_disk("mappings.min.json", any_age=True)
             if raw_json:
                 try:
                     data = json.loads(raw_json)
@@ -487,6 +504,8 @@ async def ensure_anibridge() -> dict:
             _anibridge = data
             _anibridge_loaded_at = time.time()
             LOGGER.info(f"[EP_MAPS] anibridge loaded: {len(data)} source descriptors")
+        if not data:
+            _anibridge_failed_at = time.monotonic()
         return _anibridge
 
 

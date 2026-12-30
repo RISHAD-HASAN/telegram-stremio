@@ -1,6 +1,7 @@
 import re
 from asyncio import Lock, create_task, sleep
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from typing import Any, Dict, List, Optional, Tuple
 
 import motor.motor_asyncio
@@ -20,6 +21,15 @@ from Backend.logger import LOGGER
 # Saving a file reads its whole title, changes it and writes it back: one at a time, or the other file is lost
 library_lock = Lock()
 SAVE_SECONDS = 5
+
+
+# For methods that do the same. The lock is not reentrant: they must not call each other
+def _changes_library(method):
+    @wraps(method)
+    async def locked(*args, **kwargs):
+        async with library_lock:
+            return await method(*args, **kwargs)
+    return locked
 
 
 def convert_objectid_to_str(document: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,6 +265,7 @@ class Database:
 
         added = 0
         removed = 0
+        filled = 0  # highest added storage that already holds a title
 
         if len(new_extra) > len(old_extra):
             for offset, uri in enumerate(new_extra[len(old_extra):]):
@@ -265,6 +276,9 @@ class Database:
                         f"Failed to connect new database at storage_{index}. "
                         f"Check the URI and try again — no changes were saved."
                     )
+                storage = self.dbs[f"storage_{index}"]
+                if await storage["movie"].find_one({}, {"_id": 1}) or await storage["tv"].find_one({}, {"_id": 1}):
+                    filled = index
                 added += 1
 
         elif len(new_extra) < len(old_extra):
@@ -273,6 +287,12 @@ class Database:
                 removed += 1
 
         self.db_uris = self.db_uris[:2] + new_extra
+        if self.current_db_index > len(self.db_uris) - 1:  # the active storage was removed
+            self.current_db_index = len(self.db_uris) - 1
+            await self.update_current_db_index()
+        elif filled > self.current_db_index:  # titles are only read up to the index
+            self.current_db_index = filled
+            await self.update_current_db_index()
 
         message = f"{added} database(s) added, {removed} database(s) removed."
         LOGGER.info(f"reload_extra_databases: {message}")
@@ -384,6 +404,7 @@ class Database:
         return "tv" if str(media_type).lower() in ("tv", "series") else "movie"
 
     # Load a doc by tmdb_id, apply an async mutator, and save only if it changed
+    @_changes_library
     async def _edit_media_doc(self, collection_name: str, tmdb_id: int, db_index: int, mutate) -> bool:
         db_key = f"storage_{db_index}"
         doc = await self.dbs[db_key][collection_name].find_one({"tmdb_id": tmdb_id})
@@ -464,10 +485,11 @@ class Database:
 
         return None
 
+    @_changes_library
     async def remove_media_part(self, channel: int, msg_id: int) -> bool:
         try:
             legacy_hash = await encode_string({"chat_id": channel, "msg_id": msg_id})
-            if await self.delete_media_by_stream_id(legacy_hash):
+            if await self._delete_media_by_stream_id(legacy_hash):
                 return True
         except Exception as e:
             LOGGER.error(f"remove_media_part: legacy lookup failed: {e}")
@@ -486,7 +508,8 @@ class Database:
                         remaining = [p for p in parts if not (p.get("chat_id") == channel and p.get("msg_id") == msg_id)]
                         if not remaining:
                             continue  # last part removed: drop the whole quality entry
-                        new_id, new_size = await self._build_part_id_and_size(remaining)
+                        archive = "zip" if str(q.get("group_key")).endswith(".zip") else None
+                        new_id, new_size = await self._build_part_id_and_size(remaining, archive)
                         q["parts"] = remaining
                         q["id"] = new_id
                         q["size"] = new_size
@@ -513,7 +536,8 @@ class Database:
                                 remaining = [p for p in parts if not (p.get("chat_id") == channel and p.get("msg_id") == msg_id)]
                                 if not remaining:
                                     continue
-                                new_id, new_size = await self._build_part_id_and_size(remaining)
+                                archive = "zip" if str(q.get("group_key")).endswith(".zip") else None
+                                new_id, new_size = await self._build_part_id_and_size(remaining, archive)
                                 q["parts"] = remaining
                                 q["id"] = new_id
                                 q["size"] = new_size
@@ -772,11 +796,21 @@ class Database:
                 status["quality_downgrade_blocked"] = True
             return False
         LOGGER.info(f"Quality replacement approved: {reason}")
-        LOGGER.warning(
-            f"Replace Mode: '{incoming.get('name')}' replaces '{existing.get('name')}'; "
-            "the older file's Telegram message is deleted."
-        )
         return True
+
+    # Deletes the stale files and returns the others, or None, deleting nothing, if one of them may not be replaced
+    async def _replace_files(
+        self, existing_qualities: List[dict], stale: List[dict], incoming: dict, status: Optional[dict]
+    ) -> Optional[List[dict]]:
+        if not all(self._replacement_approved(q, incoming, status) for q in stale):
+            return None
+        for q in stale:
+            LOGGER.warning(
+                f"Replace Mode: '{incoming.get('name')}' replaces '{q.get('name')}'; "
+                "the older file's Telegram message is deleted."
+            )
+            await self._queue_quality_deletion(q)
+        return [q for q in existing_qualities if not any(q is s for s in stale)]
 
     async def _apply_quality_update(
         self, existing_qualities: List[dict], quality_to_update: dict,
@@ -791,28 +825,20 @@ class Database:
             # same rule as a single file: only when it is the better release.
             if replace_mode:
                 stale = self._replaceable(existing_qualities, quality_to_update, media_type)
-                if stale and not self._replacement_approved(stale[0], quality_to_update, status):
+                kept = await self._replace_files(existing_qualities, stale, quality_to_update, status)
+                if kept is None:
                     return existing_qualities
-                for q in stale:
-                    await self._queue_quality_deletion(q)
-                existing_qualities = [
-                    q for q in existing_qualities if not any(q is s for s in stale)
-                ]
+                existing_qualities = kept
             return await self._merge_split_part(existing_qualities, quality_to_update)
 
         # Incoming is a normal (non-split) file.
         if replace_mode:
             stale = self._replaceable(existing_qualities, quality_to_update, media_type)
-            if stale and not self._replacement_approved(stale[0], quality_to_update, status):
+            kept = await self._replace_files(existing_qualities, stale, quality_to_update, status)
+            if kept is None:
                 return existing_qualities
-
-            for q in stale:
-                await self._queue_quality_deletion(q)
-            existing_qualities = [
-                q for q in existing_qualities if not any(q is s for s in stale)
-            ]
-            existing_qualities.append(quality_to_update)
-            return existing_qualities
+            kept.append(quality_to_update)
+            return kept
 
         # REPLACE_MODE off: skip exact duplicates when protection is on, else stack.
         if SettingsManager.current().duplicate_protection and not is_personal:
@@ -930,7 +956,7 @@ class Database:
                     legacy_season["season_number"] = 1
                 legacy_season.setdefault("episodes", [])
                 for legacy_episode in legacy_season["episodes"]:
-                    if isinstance(legacy_episode, dict) and not legacy_episode.get("episode_number"):
+                    if isinstance(legacy_episode, dict) and legacy_episode.get("episode_number") is None:
                         legacy_episode["episode_number"] = 1
 
         # INSERT NEW TV
@@ -1329,6 +1355,7 @@ class Database:
                 ordered.append(document)
         return ordered
 
+    @_changes_library
     async def update_document(
         self, media_type: str, tmdb_id: int, db_index: int, update_data: Dict[str, Any]
     ):
@@ -1400,6 +1427,7 @@ class Database:
         except Exception as e:
             LOGGER.error(f"Failed to queue file for deletion: {e}")
 
+    @_changes_library
     async def delete_document(self, media_type: str, tmdb_id: int, db_index: int) -> bool:
         db_key = f"storage_{db_index}"
         collection_name = self._collection_for(media_type)
@@ -1447,7 +1475,11 @@ class Database:
 
         return None
 
+    @_changes_library
     async def delete_media_by_stream_id(self, stream_id_hash: str, delete_file: bool = False) -> bool:
+        return await self._delete_media_by_stream_id(stream_id_hash, delete_file)
+
+    async def _delete_media_by_stream_id(self, stream_id_hash: str, delete_file: bool = False) -> bool:
         for i in range(1, self.current_db_index + 1):
             db = self.dbs[f"storage_{i}"]
             
@@ -1570,6 +1602,7 @@ class Database:
 
 
     # Admin / Link Checker Methods
+    @_changes_library
     async def flag_dead_link(self, media_type: str, tmdb_id: int, db_index: int, quality_id: str) -> bool:
         # Flag a specific telegram quality entry as is_dead=True
         db_key = f"storage_{db_index}"
@@ -1625,7 +1658,7 @@ class Database:
                             "tmdb_id": movie.get("tmdb_id"),
                             "db_index": movie.get("db_index", i),
                             "title": movie.get("title"),
-                            "year": movie.get("year"),
+                            "year": movie.get("release_year"),
                             "poster": movie.get("poster"),
                             "quality_id": quality.get("id"),
                             "quality": quality.get("quality"),
@@ -1638,7 +1671,7 @@ class Database:
             tv_cursor = db["tv"].find({"seasons.episodes.telegram.is_dead": True})
             async for tv in tv_cursor:
                 title = tv.get("title")
-                year = tv.get("year")
+                year = tv.get("release_year")
                 poster = tv.get("poster")
                 for season in tv.get("seasons", []):
                     s_num = season.get("season_number")
@@ -1650,7 +1683,7 @@ class Database:
                                     "type": "tv",
                                     "tmdb_id": tv.get("tmdb_id"),
                                     "db_index": tv.get("db_index", i),
-                                    "title": f"{title} (S{s_num:02d}E{e_num:02d})",
+                                    "title": f"{title} (S{s_num or 0:02d}E{e_num or 0:02d})",
                                     "year": year,
                                     "poster": poster,
                                     "season": s_num,
@@ -1822,14 +1855,22 @@ class Database:
             return {"summary": {}, "per_client": [], "top_titles": [], "top_users": [], "per_day": [], "recent": []}
 
 
-    @staticmethod
-    def _merge_telegram_lists(primary: List[dict], secondary: List[dict]) -> List[dict]:
+    async def _merge_telegram_lists(self, primary: List[dict], secondary: List[dict]) -> List[dict]:
         merged = list(primary or [])
         existing_ids = {q.get("id") for q in merged if q.get("id")}
-        existing_groups = {q.get("group_key") for q in merged if q.get("group_key")}
+        groups = {q.get("group_key"): q for q in merged if q.get("group_key")}
         for q in (secondary or []):
             group_key = q.get("group_key")
-            if group_key and group_key in existing_groups:
+            if group_key and group_key in groups:
+                kept = groups[group_key]
+                parts = kept.get("parts") or []
+                numbers = {p.get("part_number") for p in parts}
+                new_parts = [p for p in q.get("parts") or [] if p.get("part_number") not in numbers]
+                if new_parts:
+                    archive = "zip" if str(group_key).endswith(".zip") else None
+                    kept["parts"] = parts + new_parts
+                    kept["id"], kept["size"] = await self._build_part_id_and_size(kept["parts"], archive)
+                    kept.pop("is_dead", None)
                 continue
             if q.get("id") and q.get("id") in existing_ids:
                 continue
@@ -1837,10 +1878,10 @@ class Database:
             if q.get("id"):
                 existing_ids.add(q.get("id"))
             if group_key:
-                existing_groups.add(group_key)
+                groups[group_key] = q
         return merged
 
-    def _merge_season_lists(self, primary: List[dict], secondary: List[dict]) -> List[dict]:
+    async def _merge_season_lists(self, primary: List[dict], secondary: List[dict]) -> List[dict]:
         merged = list(primary or [])
         season_map = {s.get("season_number"): s for s in merged}
         for season in (secondary or []):
@@ -1860,11 +1901,12 @@ class Database:
                     target_season["episodes"].append(episode)
                     episode_map[episode_number] = episode
                     continue
-                target_episode["telegram"] = self._merge_telegram_lists(
+                target_episode["telegram"] = await self._merge_telegram_lists(
                     target_episode.get("telegram", []), episode.get("telegram", [])
                 )
         return merged
 
+    @_changes_library
     async def replace_media_metadata(
         self,
         media_type: str,
@@ -1944,11 +1986,11 @@ class Database:
 
         if existing_other:
             if collection_name == "movie":
-                existing_other["telegram"] = self._merge_telegram_lists(
+                existing_other["telegram"] = await self._merge_telegram_lists(
                     existing_other.get("telegram", []), current_doc.get("telegram", [])
                 )
             else:
-                existing_other["seasons"] = self._merge_season_lists(
+                existing_other["seasons"] = await self._merge_season_lists(
                     existing_other.get("seasons", []), current_doc.get("seasons", [])
                 )
 

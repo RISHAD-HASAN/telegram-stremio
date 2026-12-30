@@ -186,7 +186,9 @@ def test_the_speed_test_of_a_small_file_ends(monkeypatch):
             return SimpleNamespace(bytes=bytes(max(0, min(request.limit, size - request.offset))))
 
     class Streamer:
-        def __init__(self, client):
+        _instances = {}
+
+        def __init__(self, client, client_index=-1):
             pass
 
         async def get_file_properties(self, *args):

@@ -17,7 +17,7 @@ from Backend.helper.metadata.common import forget_lookups
 from Backend.helper.metadata.parse import quality_hint_from_media
 from Backend.helper.pyro import clean_filename, finalize_media_name, get_readable_file_size, read_messages
 from Backend.helper.skip_channel import is_skip_channel, route_to_skip_channel
-from Backend.helper.split_files import parse_split_info
+from Backend.helper.split_files import is_supported_media
 from Backend.helper.subtitles import ingest_subtitle, is_subtitle_file
 
 SCAN_BATCH_SIZE = 200          
@@ -304,7 +304,8 @@ class ScanManager:
                     except ValueError:
                         continue
                     try:
-                        await self._purge_channel_entries(ch_int)
+                        async with library_lock:
+                            await self._purge_channel_entries(ch_int)
                     except Exception as e:
                         LOGGER.error(f"[ScanManager] purge failed for {ch}: {e}")
                     self.state["cursors"].pop(str(ch), None)
@@ -686,18 +687,7 @@ class ScanManager:
                 s["counters"]["subtitles_skipped"] += 1
             return
 
-        is_video = bool(message.video)
-        is_supported = is_video
-        if message.document and not is_video:
-            mime = getattr(message.document, "mime_type", "") or ""
-            if mime.startswith("video/"):
-                is_supported = True
-            else:
-                candidate = message.caption or message.document.file_name or ""
-                if parse_split_info(candidate):
-                    is_supported = True
-
-        if not is_supported:
+        if not is_supported_media(message):
             s["counters"]["skipped_nonvid"] += 1
             return
 

@@ -108,7 +108,7 @@ def _clean_query(query: str) -> str:
     """Strip common release noise so Jikan search matches better."""
     if not query:
         return ""
-    q = re.sub(r"\\[.*?\\]|\\(.*?\\)", "", query)          # remove brackets/parens
+    q = re.sub(r"\[.*?\]|\(.*?\)", "", query)          # remove brackets/parens
     q = re.sub(r"\b(?:1080p|720p|480p|2160p|4K|HD|BD|BluRay|WEB|x264|x265|HEVC|AAC|FLAC|Dual|Multi)\b", " ", q, flags=re.I)
     q = re.sub(r"\bS\d{1,2}E\d{1,3}\b", " ", q, flags=re.I)  # drop SxxExx
     q = re.sub(r"\b\d{1,2}x\d{1,3}\b", " ", q, flags=re.I)   # drop NxNN

@@ -5,6 +5,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import Callable, Coroutine
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -104,52 +105,75 @@ class ByteStreamer:
         self._pending_page_reads: dict[tuple, _PendingPageRead] = {}
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
-        asyncio.create_task(self._clean_cache())
-        asyncio.create_task(self._prewarm_sessions())
+        self._tasks = [
+            asyncio.create_task(self._clean_cache()),
+            asyncio.create_task(self._prewarm_sessions()),
+        ]
         _ensure_stale_cleaner()
+
+    # Only the background tasks end; running streams keep working
+    def close(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+
+    # A started and authorised media session for a DC, or an error
+    async def _open_media_session(self, dc: int) -> Session:
+        test_mode = await self.client.storage.test_mode()
+        current_dc = await self.client.storage.dc_id()
+
+        if dc != current_dc:
+            auth_key = await Auth(self.client, dc, test_mode).create()
+        else:
+            auth_key = await self.client.storage.auth_key()
+
+        session = Session(self.client, dc, auth_key, test_mode, is_media=True)
+        session.no_updates = True
+        session.timeout = 30
+        session.sleep_threshold = 60
+
+        try:
+            await session.start()
+            if dc == current_dc:
+                return session
+            for _ in range(6):
+                try:
+                    if getattr(self.client, "is_bot", False):
+                        await session.send(
+                            raw.functions.auth.ImportBotAuthorization(
+                                flags=0,
+                                api_id=await self.client.storage.api_id(),
+                                api_hash=await self.client.storage.api_hash(),
+                                bot_auth_token=self.client.bot_token,
+                            )
+                        )
+                    else:
+                        exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
+                        await session.send(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
+                    return session
+                except AuthBytesInvalid:
+                    await asyncio.sleep(0.5)
+                except OSError:
+                    await asyncio.sleep(1)
+                except Exception as exc:
+                    LOGGER.warning(f"[MEDIA_SESSION] DC {dc} auth import error: {exc}")
+                    break
+            raise ConnectionError(f"Media session auth import failed for DC {dc}")
+        except BaseException:
+            with suppress(Exception):
+                await session.stop()
+            raise
 
     async def _prewarm_sessions(self):
         common_dcs = [1, 2, 4, 5]
-        test_mode = await self.client.storage.test_mode()
-        current_dc = await self.client.storage.dc_id()
         for dc in common_dcs:
             if dc in self.client.media_sessions:
                 continue
             try:
-                auth_key = await self.client.storage.auth_key() if dc == current_dc else await Auth(self.client, dc, test_mode).create()
-                session = Session(self.client, dc, auth_key, test_mode, is_media=True)
-                session.no_updates = True
-                session.timeout = 30
-                session.sleep_threshold = 60
-                await session.start()
-                imported = dc == current_dc
-                for _ in range(0 if imported else 6):
-                    try:
-                        if getattr(self.client, "is_bot", False):
-                            await session.send(
-                                raw.functions.auth.ImportBotAuthorization(
-                                    flags=0,
-                                    api_id=await self.client.storage.api_id(),
-                                    api_hash=await self.client.storage.api_hash(),
-                                    bot_auth_token=self.client.bot_token,
-                                )
-                            )
-                        else:
-                            exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
-                            await session.send(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
-                        imported = True
-                        break
-                    except AuthBytesInvalid:
-                        await asyncio.sleep(0.5)
-                    except OSError:
-                        await asyncio.sleep(1)
-                    except Exception as exc:
-                        LOGGER.warning(f"[PREWARM] DC {dc} auth import error: {exc}")
-                        break
-                if imported and dc not in self.client.media_sessions:
-                    self.client.media_sessions[dc] = session
-                else:
+                session = await self._open_media_session(dc)
+                if dc in self.client.media_sessions:
                     await session.stop()
+                else:
+                    self.client.media_sessions[dc] = session
             except Exception:
                 continue
 
@@ -575,44 +599,12 @@ class ByteStreamer:
             if media_session:
                 return media_session
 
-            test_mode = await self.client.storage.test_mode()
-            current_dc = await self.client.storage.dc_id()
-
-            if dc != current_dc:
-                auth_key = await Auth(self.client, dc, test_mode).create()
-            else:
-                auth_key = await self.client.storage.auth_key()
-
-            session = Session(self.client, dc, auth_key, test_mode, is_media=True)
-            session.no_updates = True
-            session.timeout = 30 
-            session.sleep_threshold = 60 
-
-            await session.start()
-
-            if dc != current_dc:
-                for _ in range(6):
-                    try:
-                        if getattr(self.client, "is_bot", False):
-                            await session.send(
-                                raw.functions.auth.ImportBotAuthorization(
-                                    flags=0,
-                                    api_id=await self.client.storage.api_id(),
-                                    api_hash=await self.client.storage.api_hash(),
-                                    bot_auth_token=self.client.bot_token,
-                                )
-                            )
-                        else:
-                            exported = await self.client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc))
-                            await session.send(raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes))
-                        break
-                    except AuthBytesInvalid:
-                        await asyncio.sleep(0.5)
-                    except OSError:
-                        await asyncio.sleep(1)
-                    except Exception as exc:
-                        LOGGER.warning(f"[MEDIA_SESSION] DC {dc} auth import error: {exc}")
-                        break
+            session = await self._open_media_session(dc)
+            media_session = self.client.media_sessions.get(dc)
+            if media_session:  # prewarm was faster
+                with suppress(Exception):
+                    await session.stop()
+                return media_session
 
             self.client.media_sessions[dc] = session
             return session
@@ -658,7 +650,10 @@ async def _speed_test_single_client(
         "error": None,
     }
     try:
-        streamer = ByteStreamer(client)
+        # A new streamer per test would leave its background tasks running
+        streamer = ByteStreamer._instances.get(client_index)
+        if streamer is None or streamer.client is not client:
+            streamer = ByteStreamer(client, client_index)
         file_id = await streamer.get_file_properties(chat_id, message_id)
 
         media_session = await streamer._get_media_session(file_id)

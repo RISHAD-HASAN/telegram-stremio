@@ -84,7 +84,13 @@ async def _activate(session_string: str) -> None:
             await start_login_client(session_string)
         elif botmod.Userbot is None:
             botmod.build_userbot(session_string)
-            await botmod.Userbot.start()
+            try:
+                await botmod.Userbot.start()
+            except Exception as e:
+                # A client that never started must not stay set: streams would use it
+                botmod.Userbot = None
+                LOGGER.warning(f"[SESSION] Userbot could not be started, streaming goes on with the bots: {e}")
+                return
             botmod.Userbot.username = getattr(botmod.Userbot.me, "username", None)
             LOGGER.info("Userbot session activated live from stored session.")
         for mod in (task_manager,):

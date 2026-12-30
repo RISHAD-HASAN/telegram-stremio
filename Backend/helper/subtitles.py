@@ -145,7 +145,7 @@ async def _identify(name: str):
     if not default_id and not title:
         return None
 
-    is_tv = bool(season is not None and episode and not isinstance(season, list) and not isinstance(episode, list))
+    is_tv = bool(season is not None and episode is not None and not isinstance(season, list) and not isinstance(episode, list))
     if is_tv:
         info = await fetch_tv_metadata(title or "", int(season), int(episode), None, year, None, default_id)
         season_out, episode_out = int(season), int(episode)
@@ -176,7 +176,7 @@ async def ingest_subtitle(name: str, channel: int, msg_id: int) -> bool:
                 "imdb_id": imdb_id,
                 "media_type": media_type,
                 "season": int(season) if season not in (None, "") else None,
-                "episode": int(episode) if episode else None,
+                "episode": int(episode) if episode not in (None, "") else None,
                 "lang_code": code,
                 "lang_label": label,
                 "name": name,
@@ -243,7 +243,7 @@ async def manual_ingest_subtitle(imdb_id, media_type, season, episode, lang_code
         "imdb_id": imdb_id,
         "media_type": "tv" if media_type in ("tv", "series") else "movie",
         "season": int(season) if season not in (None, "") else None,
-        "episode": int(episode) if episode else None,
+        "episode": int(episode) if episode not in (None, "") else None,
         "lang_code": code,
         "lang_label": _label_for(code),
         "name": name,
@@ -275,7 +275,7 @@ async def get_subtitles_for(imdb_id: str, media_type: str, season, episode):
     query = {"imdb_id": imdb_id}
     if media_type == "tv":
         query["season"] = int(season) if season not in (None, "") else None
-        query["episode"] = int(episode) if episode else None
+        query["episode"] = int(episode) if episode not in (None, "") else None
     return [doc async for doc in db.dbs["tracking"]["subtitles"].find(query)]
 
 

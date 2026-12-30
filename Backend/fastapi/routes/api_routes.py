@@ -17,11 +17,11 @@ from pyrogram.types import ChatPrivileges
 
 import Backend
 from Backend import StartTime, __version__, db
-from Backend.fastapi.routes.stream_routes import _streamer_by_client
+from Backend.fastapi.routes.stream_routes import _get_streamer, _streamer_by_client
 from Backend.config import Telegram
 from Backend.helper.analytics import get_activity_overview
 from Backend.helper.backup import export_config, import_config
-from Backend.helper.custom_dl import ByteStreamer, _speed_test_single_client, run_speed_test
+from Backend.helper.custom_dl import _speed_test_single_client, run_speed_test
 from Backend.helper.database import library_lock
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.health import run_health_checks
@@ -255,6 +255,8 @@ async def get_media_details_api(
             return result
         else:
             raise HTTPException(status_code=404, detail="Media not found")
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -382,8 +384,8 @@ async def speed_test_stream_api(
         # Resolve the FileId to report the target DC
         target_dc = "?"
         try:
-            primary_client = multi_clients.get(0) or next(iter(multi_clients.values()))
-            streamer = ByteStreamer(primary_client)
+            index = 0 if 0 in multi_clients else next(iter(multi_clients))
+            streamer = _get_streamer(multi_clients[index], index)
             file_id = await streamer.get_file_properties(chat_id, int(msg_id))
             target_dc = file_id.dc_id
         except Exception:
@@ -660,7 +662,7 @@ async def add_subtitles_api(payload: dict) -> dict:
         try:
             season = item.get("season") if media_type == "tv" else None
             episode = item.get("episode") if media_type == "tv" else None
-            if media_type == "tv" and (season in (None, "") or not episode):
+            if media_type == "tv" and (season in (None, "") or episode in (None, "")):
                 raise ValueError("Season and episode are required for series subtitles.")
             resolved = await _resolve_with_pool(lambda c, item=item: resolve_subtitle_message(
                 c, url=item.get("url"),

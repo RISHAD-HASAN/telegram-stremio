@@ -263,8 +263,7 @@ async def search_anilist(query: str, year: Optional[int] = None) -> List[Dict[st
 
     payload = {"query": ANILIST_SEARCH_QUERY, "variables": variables}
     data = await _rate_limited_post(payload)
-    if not data:
-        _SEARCH_CACHE[cache_key] = []
+    if data is None:
         return []
 
     media_list = data.get("data", {}).get("Page", {}).get("media", [])

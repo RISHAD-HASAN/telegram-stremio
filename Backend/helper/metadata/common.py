@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from difflib import SequenceMatcher
 from typing import Dict, Optional
 from urllib.parse import quote
@@ -55,6 +56,10 @@ KITSU_CACHE: dict = _LRUDict(maxsize=3000)
 
 _INFLIGHT: Dict[tuple, asyncio.Future] = {}
 
+# Providers also answer empty on a timeout or "too many requests", so empty results expire
+EMPTY_RESULT_SECONDS = 600
+_EMPTY_SINCE: dict = _LRUDict(maxsize=3000)  # (ns, key) -> time.monotonic()
+
 
 # A lookup that failed without internet is cached as "no such title"
 def forget_lookups() -> None:
@@ -68,23 +73,31 @@ _HTML_RE = re.compile(r"<[^>]+>")
 
 
 async def cached_call(store: dict, key, ns: str, producer):
-    if key in store:
-        return store[key]
     flight_key = (ns, key)
+    if key in store:
+        value = store[key]
+        if value not in (None, {}, []):
+            return value
+        since = _EMPTY_SINCE.get(flight_key)
+        if since is not None and time.monotonic() - since < EMPTY_RESULT_SECONDS:
+            return value
     fut = _INFLIGHT.get(flight_key)
     if fut is not None:
-        return await fut
+        # A cancelled waiter must not cancel the future the others wait on
+        return await asyncio.shield(fut)
     fut = asyncio.get_running_loop().create_future()
     _INFLIGHT[flight_key] = fut
     try:
         result = await producer()
-    except Exception as e:
+    except BaseException as e:
         _INFLIGHT.pop(flight_key, None)
         if not fut.done():
-            fut.set_exception(e)
+            fut.set_exception(e if isinstance(e, Exception) else ConnectionError("lookup was cancelled"))
             fut.exception()
         raise
     store[key] = result
+    if result in (None, {}, []):
+        _EMPTY_SINCE[flight_key] = time.monotonic()
     _INFLIGHT.pop(flight_key, None)
     if not fut.done():
         fut.set_result(result)

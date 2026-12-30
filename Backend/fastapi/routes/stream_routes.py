@@ -138,7 +138,11 @@ def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
 # Reuse (or lazily create) the cached ByteStreamer for a client index
 def _get_streamer(tg_client, index: int) -> ByteStreamer:
     if tg_client not in _streamer_by_client:
-        _streamer_by_client[tg_client] = ByteStreamer(tg_client, index)
+        # A speed test may have made one already; a second one would never be closed
+        streamer = ByteStreamer._instances.get(index)
+        if streamer is None or streamer.client is not tg_client:
+            streamer = ByteStreamer(tg_client, index)
+        _streamer_by_client[tg_client] = streamer
     return _streamer_by_client[tg_client]
 
 
@@ -304,6 +308,7 @@ async def thumb_handler(request: Request, id: str, k: str = ""):
     )
 
 
+_SUBTITLE_MAX_BYTES = 10 * 1024 * 1024
 _SUBTITLE_MIME = {
     ".srt": "application/x-subrip",
     ".vtt": "text/vtt",
@@ -328,8 +333,13 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
 
     try:
         _, streamer, message = await _db_client(lambda s: s.client.get_messages(chat_id, msg_id))
+        document = getattr(message, "document", None)
+        if not document or (document.file_size or 0) > _SUBTITLE_MAX_BYTES:
+            raise HTTPException(status_code=404, detail="Subtitle unavailable")
         buf = await streamer.client.download_media(message, in_memory=True)
         data = buf.getvalue()
+    except HTTPException:
+        raise
     except Exception as e:
         LOGGER.warning(f"[SUBTITLE] fetch failed for {id}: {e}")
         raise HTTPException(status_code=404, detail="Subtitle unavailable")
@@ -342,11 +352,37 @@ async def subtitle_handler(token: str, id: str, name: str, token_data: dict = De
     )
 
 
+# The id comes from the link, so it can be anything
+async def _decode_stream_id(id: str) -> dict:
+    try:
+        decoded = await decode_string(id)
+    except Exception:
+        decoded = None
+    valid = isinstance(decoded, dict)
+    if valid and "parts" in decoded:
+        parts = decoded["parts"]
+        try:  # int() because resolve_virtual_parts converts them that way
+            valid = isinstance(parts, list) and all(int(p["chat_id"]) and int(p["msg_id"]) for p in parts)
+        except Exception:
+            valid = False
+    if not valid:
+        raise HTTPException(status_code=400, detail="Invalid stream id")
+    return decoded
+
+
 # Entry point: decode the id and dispatch to the matching streamer
 @router.get("/dl/{token}/{id}/{name}")
 @router.head("/dl/{token}/{id}/{name}")
 async def stream_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
-    decoded = await decode_string(id)
+    decoded = await _decode_stream_id(id)
+    if "parts" not in decoded:
+        try:
+            msg_id = int(decoded["msg_id"])
+            chat_id = _normalize_chat_id(decoded["chat_id"])
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid stream id")
+        if not msg_id or not chat_id:
+            raise HTTPException(status_code=400, detail="Invalid stream id")
 
     if request.method != "HEAD":
         asyncio.create_task(record_stream_start(
@@ -367,12 +403,8 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             token=token, token_data=token_data, stream_id_hash=id,
         )
 
-    msg_id = decoded.get("msg_id")
-    if not msg_id:
-        raise HTTPException(status_code=400, detail="Missing id")
-    chat_id = _normalize_chat_id(decoded['chat_id'])
     return await media_streamer(
-        request=request, chat_id=chat_id, msg_id=int(msg_id),
+        request=request, chat_id=chat_id, msg_id=msg_id,
         token=token, token_data=token_data, stream_id_hash=id,
     )
 
@@ -382,7 +414,9 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
 @router.head("/edl/{token}/{id}/{name}")
 async def edl_handler(request: Request, token: str, id: str, name: str, token_data: dict = Depends(resolve_token)):
     base = str(request.base_url).rstrip("/")
-    parts = (await decode_string(id))["parts"]
+    parts = (await _decode_stream_id(id)).get("parts")
+    if not parts or len(parts) < 2:
+        return RedirectResponse(f"/dl/{token}/{id}/video.mkv")
     try:
         text = await open_edl(id, [f"{base}/dl/{token}/{await encode_string(p)}/video.mkv" for p in parts])
     except HTTPError as e:  # our own /dl refused the part, e.g. 404
@@ -566,6 +600,8 @@ def _get_userbot_streamer() -> ByteStreamer:
     if botmod.Userbot is None:
         return None
     if _userbot_streamer is None or _userbot_streamer.client is not botmod.Userbot:
+        if _userbot_streamer is not None:
+            _userbot_streamer.close()
         _userbot_streamer = ByteStreamer(botmod.Userbot, USERBOT_CLIENT_INDEX)
     return _userbot_streamer
 

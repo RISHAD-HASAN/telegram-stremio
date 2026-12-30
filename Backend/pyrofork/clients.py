@@ -5,6 +5,7 @@ from pyrogram.errors import ChannelInvalid, ChannelPrivate, PeerIdInvalid, Unaut
 
 from Backend.config import Telegram
 from Backend.fastapi.routes.stream_routes import _streamer_by_client, warm_streamers
+from Backend.helper.custom_dl import ByteStreamer
 from Backend.helper.scan_manager import scan_manager
 from Backend.helper.settings_manager import SettingsManager, clean_bot_token
 from Backend.logger import LOGGER
@@ -112,7 +113,9 @@ async def stop_client(client_id: int) -> None:
     work_loads.pop(client_id, None)
     client_dc_map.pop(client_id, None)
     client_tokens.pop(client_id, None)
-    _streamer_by_client.pop(client_id, None)
+    for streamer in (_streamer_by_client.pop(client, None), ByteStreamer._instances.pop(client_id, None)):
+        if streamer:
+            streamer.close()
 
     if client:
         try:

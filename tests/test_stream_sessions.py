@@ -1,0 +1,512 @@
+"""A failed media session is not kept, stopped bots leave nothing behind, bad links are a 400. Run: python -m pytest tests"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from fastapi.responses import PlainTextResponse
+from pyrogram.errors import AuthBytesInvalid
+
+from Backend.fastapi.main import app
+from Backend.fastapi.routes import stream_routes
+from Backend.helper import custom_dl, personal
+from Backend.helper.custom_dl import ByteStreamer
+from Backend.helper.database import Database
+from Backend.helper.encrypt import encode_string
+from Backend.helper.exceptions import FileNotFound
+from Backend.helper.settings_manager import Settings, SettingsManager
+from Backend.pyrofork import clients
+
+http = TestClient(app)  # no `with`: startup (database, Telegram) must not run
+_sleep = asyncio.sleep
+
+
+def setup_function():
+    SettingsManager._current = Settings({"session_secret": "c" * 64})
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    monkeypatch.setattr(ByteStreamer, "_instances", {})
+    monkeypatch.setattr(stream_routes, "_streamer_by_client", {})
+    monkeypatch.setattr(clients, "_streamer_by_client", stream_routes._streamer_by_client)
+    monkeypatch.setattr(stream_routes, "_userbot_streamer", None)
+
+
+class Telegram:
+    """Fake Auth and Session: `fail` is raised by the auth import, `start_fail` by start()."""
+
+    def __init__(self, monkeypatch):
+        self.sessions, self.fail, self.start_fail, self.stop_fail, self.gate = [], None, None, None, None
+        telegram = self
+
+        class Session:
+            def __init__(self, client, dc, auth_key, test_mode, is_media=False):
+                self.dc, self.started, self.stopped, self.sends = dc, False, 0, 0
+                telegram.sessions.append(self)
+
+            async def start(self):
+                if telegram.gate:
+                    await telegram.gate.wait()
+                if telegram.start_fail:
+                    raise telegram.start_fail
+                self.started = True
+
+            async def stop(self):
+                self.stopped += 1
+                if telegram.stop_fail:
+                    raise telegram.stop_fail
+
+            async def send(self, request):
+                self.sends += 1
+                if telegram.fail:
+                    raise telegram.fail
+
+        class Auth:
+            def __init__(self, *args):
+                pass
+
+            async def create(self):
+                return b"new"
+
+        async def no_wait(seconds, *args):
+            await _sleep(0 if seconds <= 1 else seconds)
+
+        monkeypatch.setattr(custom_dl, "Session", Session)
+        monkeypatch.setattr(custom_dl, "Auth", Auth)
+        monkeypatch.setattr(asyncio, "sleep", no_wait)
+
+
+class Bot(SimpleNamespace):
+    __hash__ = object.__hash__  # real clients are dictionary keys
+
+
+def bot(sessions=None, is_bot=True):
+    async def value(v):
+        return v
+
+    async def invoke(query):
+        return SimpleNamespace(id=1, bytes=b"x")
+
+    storage = SimpleNamespace(
+        test_mode=lambda: value(False), dc_id=lambda: value(2), auth_key=lambda: value(b"own"),
+        api_id=lambda: value(1), api_hash=lambda: value("h"),
+    )
+    return Bot(is_bot=is_bot, bot_token="1:t", storage=storage, invoke=invoke,
+                           media_sessions={} if sessions is None else sessions)
+
+
+def quiet(client):
+    """A streamer whose prewarm has nothing to do."""
+    client.media_sessions.update({dc: "warm" for dc in (1, 2, 4, 5)})
+    return client
+
+
+DC4 = SimpleNamespace(dc_id=4)
+
+
+# media sessions
+
+@pytest.mark.parametrize("is_bot", [True, False])
+@pytest.mark.parametrize("error", [AuthBytesInvalid(), OSError("reset"), RuntimeError("no")])
+def test_a_failed_import_caches_nothing_and_is_retried(monkeypatch, is_bot, error):
+    telegram = Telegram(monkeypatch)
+
+    async def run():
+        client = quiet(bot(is_bot=is_bot))
+        streamer = ByteStreamer(client)
+        await _sleep(0.01)
+        client.media_sessions.clear()
+        telegram.fail = error
+        for calls in (1, 2):
+            with pytest.raises(ConnectionError, match="Media session auth import failed for DC 4"):
+                await streamer._get_media_session(DC4)
+            assert client.media_sessions == {} and len(telegram.sessions) == calls
+            assert telegram.sessions[-1].stopped == 1
+        assert telegram.sessions[0].sends == (1 if isinstance(error, RuntimeError) else 6)
+        telegram.fail = None
+        session = await streamer._get_media_session(DC4)
+        assert session.started and not session.stopped and client.media_sessions == {4: session}
+        assert await streamer._get_media_session(DC4) is session and len(telegram.sessions) == 3
+        streamer.close()
+
+    asyncio.run(run())
+
+
+def test_own_dc_needs_no_import(monkeypatch):
+    telegram = Telegram(monkeypatch)
+
+    async def run():
+        client = quiet(bot())
+        streamer = ByteStreamer(client)
+        session = await streamer._open_media_session(2)
+        assert session.started and session.sends == 0 and not session.stopped
+        assert session.no_updates is True and session.timeout == 30 and session.sleep_threshold == 60
+        streamer.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("stop_fail", [None, RuntimeError("stop")])
+def test_a_session_that_cannot_start_is_stopped(monkeypatch, stop_fail):
+    telegram = Telegram(monkeypatch)
+    telegram.start_fail, telegram.stop_fail = ValueError("start"), stop_fail
+
+    async def run():
+        streamer = ByteStreamer(quiet(bot()))
+        with pytest.raises(ValueError, match="start"):  # an error of stop() does not replace it
+            await streamer._open_media_session(4)
+        assert telegram.sessions[-1].stopped == 1
+        streamer.close()
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_request_stops_its_session(monkeypatch):
+    telegram = Telegram(monkeypatch)
+
+    async def run():
+        client = quiet(bot())
+        streamer = ByteStreamer(client)
+        await _sleep(0.01)
+        client.media_sessions.clear()
+        telegram.gate = asyncio.Event()
+        task = asyncio.create_task(streamer._get_media_session(DC4))
+        await _sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert telegram.sessions[-1].stopped == 1 and client.media_sessions == {}
+        streamer.close()
+
+    asyncio.run(run())
+
+
+def test_prewarm_and_a_stream_at_once_keep_one_session(monkeypatch):
+    telegram = Telegram(monkeypatch)
+
+    async def run():
+        telegram.gate = asyncio.Event()
+        client = bot({1: "warm", 2: "warm", 5: "warm"})
+        streamer = ByteStreamer(client)  # prewarms DC 4
+        request = asyncio.create_task(streamer._get_media_session(DC4))
+        await _sleep(0.01)
+        assert len(telegram.sessions) == 2
+        telegram.gate.set()
+        got = await request
+        await _sleep(0.01)
+        assert client.media_sessions[4] is got
+        assert sorted(s.stopped for s in telegram.sessions) == [0, 1] and not got.stopped
+        streamer.close()
+
+    asyncio.run(run())
+
+
+def test_prewarm_stops_failed_sessions_and_goes_on(monkeypatch):
+    telegram = Telegram(monkeypatch)
+    telegram.fail = RuntimeError("no")
+
+    async def run():
+        client = bot()
+        streamer = ByteStreamer(client)
+        await _sleep(0.05)
+        assert list(client.media_sessions) == [2]  # the client's own DC needs no import
+        assert {s.dc: s.stopped for s in telegram.sessions} == {1: 1, 2: 0, 4: 1, 5: 1}
+        streamer.close()
+
+    asyncio.run(run())
+
+
+def test_close_ends_the_background_tasks(monkeypatch):
+    telegram = Telegram(monkeypatch)
+
+    async def run():
+        telegram.gate = asyncio.Event()  # prewarm is in the middle of a session
+        client = bot()
+        streamer = ByteStreamer(client)
+        await _sleep(0.01)
+        streamer.close()
+        streamer.close()
+        await _sleep(0.01)
+        assert len(streamer._tasks) == 2 and all(t.cancelled() for t in streamer._tasks)
+        assert telegram.sessions[0].stopped == 1 and client.media_sessions == {}
+
+    asyncio.run(run())
+
+
+def test_close_does_not_stop_a_running_stream():
+    size = 3 * 1024 * 1024
+
+    class Session:
+        async def send(self, request):
+            await _sleep(0.01)
+            return SimpleNamespace(bytes=bytes(max(0, min(request.limit, size - request.offset))))
+
+    async def run():
+        client = quiet(bot())
+        client.media_sessions[4] = Session()
+        streamer = ByteStreamer(client)
+        file_id = SimpleNamespace(dc_id=4, media_id=1, file_size=size, access_hash=1, file_reference=b"", thumbnail_size="")
+        body = await streamer.prefetch_stream(
+            file_id, 0, 0, 0, 1024 * 1024, 3, 1024 * 1024, prefetch=1, parallelism=1, report_playback=False,
+        )
+        got = len(await anext(body))
+        streamer.close()
+        async for chunk in body:
+            got += len(chunk)
+        assert got == size
+
+    asyncio.run(run())
+
+
+# one streamer per client
+
+def test_two_speed_tests_use_one_streamer(monkeypatch):
+    made = []
+    init = ByteStreamer.__init__
+
+    def counting(self, *args, **kwargs):
+        made.append(self)
+        init(self, *args, **kwargs)
+
+    async def properties(self, chat_id, message_id):
+        raise RuntimeError("enough")
+
+    monkeypatch.setattr(ByteStreamer, "__init__", counting)
+    monkeypatch.setattr(ByteStreamer, "get_file_properties", properties)
+
+    async def run():
+        first, second = quiet(bot()), quiet(bot())
+        for _ in range(2):
+            assert (await custom_dl._speed_test_single_client(first, 1, 1, 1))["error"]
+        assert len(made) == 1
+        await custom_dl._speed_test_single_client(second, 1, 1, 1)  # the bot at this index was replaced
+        assert len(made) == 2 and made[1].client is second
+        for streamer in made:
+            streamer.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_stop_client_removes_and_closes_the_streamer(monkeypatch, same):
+    async def run():
+        client = quiet(bot())
+
+        async def stop():
+            pass
+
+        client.stop = stop
+        monkeypatch.setitem(clients.multi_clients, 7, client)
+        by_client = stream_routes._get_streamer(client, 7)
+        other = by_client
+        if not same:
+            other = ByteStreamer(client, 7)
+        await clients.stop_client(7)
+        await _sleep(0.01)
+        assert client not in stream_routes._streamer_by_client and 7 not in ByteStreamer._instances
+        assert all(t.done() for s in (by_client, other) for t in s._tasks)
+        assert all(s._tasks[0].cancelled() for s in (by_client, other))  # the endless cache cleaner
+        await clients.stop_client(7)  # already gone
+
+    asyncio.run(run())
+
+
+def test_a_new_userbot_closes_the_old_streamer(monkeypatch):
+    async def run():
+        old_bot, new_bot = quiet(bot(is_bot=False)), quiet(bot(is_bot=False))
+        monkeypatch.setattr(stream_routes.botmod, "Userbot", old_bot)
+        old = stream_routes._get_userbot_streamer()
+        assert stream_routes._get_userbot_streamer() is old
+        await _sleep(0.01)
+        monkeypatch.setattr(stream_routes.botmod, "Userbot", new_bot)
+        new = stream_routes._get_userbot_streamer()
+        await _sleep(0.01)
+        assert new is not old and new.client is new_bot
+        assert all(t.done() for t in old._tasks) and old._tasks[0].cancelled() and not new._tasks[0].done()
+        new.close()
+
+    asyncio.run(run())
+
+
+# links
+
+def url(route, identifier, token=None):
+    return f"/{route}/{token or personal.addon_token()}/{identifier}/video.mkv"
+
+
+def encoded(payload):
+    return asyncio.run(encode_string(payload))
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Stream starts that were recorded."""
+    calls = []
+
+    async def record(*args):
+        calls.append(args)
+
+    async def gone(fetch):
+        raise FileNotFound("Message not found or empty")
+
+    monkeypatch.setattr(stream_routes, "record_stream_start", record)
+    monkeypatch.setattr(stream_routes, "_db_client", gone)
+    return calls
+
+
+BAD = ["garbage", "a", "0", "zzzzzzzzzzzzzzzz", "not-base62!", "%C3%A9"]
+NOT_A_DICT = [[1, 2], 5, "text", None, True]
+BAD_FIELDS = [
+    {}, {"msg_id": 2}, {"chat_id": 1}, {"chat_id": 1, "msg_id": "x"},
+    {"chat_id": 1, "msg_id": None}, {"chat_id": 1, "msg_id": [2]},
+]
+
+
+def is_refused(response):
+    assert response.status_code == 400 and response.json()["detail"] == "Invalid stream id", response.text
+
+
+@pytest.mark.parametrize("identifier", BAD)
+def test_random_text_is_a_400(started, identifier):
+    for route in ("dl", "edl"):
+        is_refused(http.get(url(route, identifier), follow_redirects=False))
+        assert http.head(url(route, identifier), follow_redirects=False).status_code == 400
+    assert started == []
+
+
+@pytest.mark.parametrize("payload", NOT_A_DICT)
+def test_an_id_that_is_no_dict_is_a_400(started, payload):
+    for route in ("dl", "edl"):
+        is_refused(http.get(url(route, encoded(payload)), follow_redirects=False))
+    assert started == []
+
+
+@pytest.mark.parametrize("payload", BAD_FIELDS)
+def test_a_dl_id_without_its_fields_is_a_400(started, payload):
+    is_refused(http.get(url("dl", encoded(payload))))
+    assert started == []
+
+
+@pytest.mark.parametrize("msg_id", [2, "2"])
+def test_a_deleted_message_stays_404(started, msg_id):
+    link = url("dl", encoded({"chat_id": 1, "msg_id": msg_id}))
+    assert http.get(link).status_code == 404 and http.head(link).status_code == 404
+
+
+def test_a_wrong_token_is_refused_before_decoding(monkeypatch, started):
+    decoded = []
+
+    async def decode(value):
+        decoded.append(value)
+        return {}
+
+    monkeypatch.setattr(stream_routes, "decode_string", decode)
+    for route in ("dl", "edl"):
+        assert http.get(url(route, "garbage", token="me"), follow_redirects=False).status_code == 403
+    assert decoded == [] and started == []
+
+
+@pytest.mark.parametrize("payload", [
+    {"chat_id": 1, "msg_id": 2}, {"parts": []}, {"parts": [{"chat_id": 1, "msg_id": 2}]},
+])
+def test_edl_of_less_than_two_parts_goes_to_dl(payload):
+    identifier = encoded(payload)
+    response = http.get(url("edl", identifier), follow_redirects=False)
+    assert response.status_code in (302, 307) and response.headers["location"] == url("dl", identifier)
+
+
+# subtitles
+
+@pytest.mark.parametrize("document, status", [
+    (None, 404),
+    (SimpleNamespace(file_size=10 * 1024 * 1024 + 1), 404),
+    (SimpleNamespace(file_size=10 * 1024 * 1024), 200),
+    (SimpleNamespace(file_size=3), 200),
+])
+def test_only_small_documents_are_downloaded_as_subtitles(monkeypatch, document, status):
+    downloads = []
+
+    class Client:
+        async def get_messages(self, chat_id, msg_id):
+            return SimpleNamespace(document=document, video="file")
+
+        async def download_media(self, message, in_memory):
+            downloads.append(message)
+            return SimpleNamespace(getvalue=lambda: b"sub")
+
+    async def db_client(fetch):
+        streamer = SimpleNamespace(client=Client())
+        return 0, streamer, await fetch(streamer)
+
+    monkeypatch.setattr(stream_routes, "_db_client", db_client)
+    monkeypatch.setitem(stream_routes.multi_clients, 0, Client())
+    response = http.get(f"/sub/{personal.addon_token()}/{encoded({'chat_id': 1, 'msg_id': 2})}/a.srt")
+    assert response.status_code == status
+    assert len(downloads) == (status == 200)
+    if status == 404:
+        assert response.json()["detail"] == "Subtitle unavailable"
+
+
+# malformed parts
+
+PART = {"chat_id": 1, "msg_id": 2}
+BAD_PARTS = [
+    5, "text", "", None, True, {}, PART, [{}], [5], ["x"], [None], [[1, 2]],
+    [{"msg_id": 2}], [{"chat_id": 1}], [{"chat_id": "abc", "msg_id": 2}], [{"chat_id": 1, "msg_id": "x"}],
+    [{"chat_id": 0, "msg_id": 2}], [{"chat_id": 1, "msg_id": 0}], [{"chat_id": "0", "msg_id": 2}],
+    [{"chat_id": None, "msg_id": 2}], [{"chat_id": 1, "msg_id": None}], [{"chat_id": 1, "msg_id": [2]}],
+    [PART, {"chat_id": 1}], [{}, PART],
+]
+
+
+@pytest.mark.parametrize("extra", [{}, {"zip": True}])
+@pytest.mark.parametrize("parts", BAD_PARTS)
+def test_malformed_parts_are_a_400(started, parts, extra):
+    identifier = encoded({"parts": parts, **extra})
+    for route in ("dl", "edl"):
+        is_refused(http.get(url(route, identifier), follow_redirects=False))
+        assert http.head(url(route, identifier), follow_redirects=False).status_code == 400
+    assert started == []
+
+
+@pytest.mark.parametrize("chat_id", ["abc", 0, None])
+def test_a_dl_id_with_no_chat_is_a_400(started, chat_id):
+    identifier = encoded({"chat_id": chat_id, "msg_id": 2})
+    is_refused(http.get(url("dl", identifier)))
+    assert http.head(url("dl", identifier)).status_code == 400 and started == []
+
+
+def test_empty_parts_stay_a_404_on_dl(started):
+    identifier = encoded({"parts": []})
+    assert http.get(url("dl", identifier)).status_code == 404
+    assert http.head(url("dl", identifier)).status_code == 404
+
+
+def test_parts_numbers_given_as_text_are_accepted(started):
+    identifier = encoded({"parts": [{"chat_id": "1", "msg_id": "2"}]})
+    assert http.get(url("dl", identifier)).status_code == 404  # the message is gone, the link is fine
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("archive, streamer", [(None, "virtual_media_streamer"), ("zip", "db_zip_media_streamer")])
+def test_the_link_of_an_indexed_split_or_zip_file_still_plays(monkeypatch, started, archive, streamer):
+    parts = [{"chat_id": 1, "msg_id": n, "part_number": n, "size": "1GB", "raw_size": 100} for n in (1, 2)]
+    identifier = asyncio.run(Database._build_part_id_and_size(None, parts, archive))[0]
+    served = []
+
+    async def serve(**kw):
+        served.append([p["msg_id"] for p in kw["parts_payload"]])
+        return PlainTextResponse("played")
+
+    async def no_playlist(*args):
+        return None
+
+    monkeypatch.setattr(stream_routes, streamer, serve)
+    monkeypatch.setattr(stream_routes, "open_edl", no_playlist)
+    assert http.get(url("dl", identifier)).text == "played"
+    assert http.head(url("dl", identifier)).status_code == 200
+    assert served == [[1, 2], [1, 2]] and len(started) == 1
+    response = http.get(url("edl", identifier), follow_redirects=False)
+    assert response.status_code in (302, 307) and response.headers["location"] == url("dl", identifier)

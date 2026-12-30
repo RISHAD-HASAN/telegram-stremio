@@ -20,7 +20,7 @@ from Backend.helper.metadata.parse import quality_hint_from_media
 from Backend.helper.pyro import apply_video_thumb_to_metadata, clean_filename, finalize_media_name, get_readable_file_size
 from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.skip_channel import is_skip_channel, route_to_skip_channel
-from Backend.helper.split_files import parse_split_info
+from Backend.helper.split_files import is_supported_media
 from Backend.helper.subtitles import ingest_subtitle, is_subtitle_file, remove_subtitle
 from Backend.helper.task_manager import delete_message
 from Backend.logger import LOGGER
@@ -45,24 +45,6 @@ def _already_seen(kind: str, chat_id, msg_id, fingerprint: str = "") -> bool:
     if len(_seen_events) > 10000:
         for k in [k for k, v in _seen_events.items() if now - v >= _SEEN_WINDOW_SECONDS]:
             del _seen_events[k]
-    return False
-
-
-# True when the message carries a streamable video or a split-archive part
-def _is_supported_media(message: Message) -> bool:
-    if message.video:
-        return True
-    if message.document:
-        mime_type = message.document.mime_type or ""
-        if mime_type.startswith("video/"):
-            return True
-        candidate = message.caption or message.document.file_name or ""
-        if parse_split_info(candidate):
-            return True
-        # Single (non-split) STORED zip archives containing a video
-        name = (message.document.file_name or candidate or "").lower()
-        if name.endswith(".zip") and not parse_split_info(name):
-            return True
     return False
 
 
@@ -323,7 +305,7 @@ async def file_receive_handler(client: Client, message: Message):
                 create_task(ingest_subtitle(sub_name, int(channel), message.id))
                 return
 
-            if not _is_supported_media(message):
+            if not is_supported_media(message):
                 if client.me.is_bot:  # never post from the user's own account
                     await message.reply_text("> Not supported")
                 return
@@ -398,7 +380,7 @@ async def file_edited_handler(client: Client, message: Message):
     if not _is_auth_channel(message.chat.id):
         return
     try:
-        if not _is_supported_media(message):
+        if not is_supported_media(message):
             return
 
         _, title, msg_id, raw_size, size, channel = _extract_fields(message)
@@ -411,9 +393,8 @@ async def file_edited_handler(client: Client, message: Message):
             return
 
         LOGGER.info(f"Detected override ID '{override_id}' in edited message {msg_id}")
-        await _remember(message.chat.id, msg_id)  # if the new lookup fails, retry at the next start
-        await db.remove_media_part(int(channel), msg_id)
-
+        if existing_ids is None:  # no entry to lose: note it now, so a failed lookup is retried
+            await _remember(message.chat.id, msg_id)
         metadata_info = await metadata(clean_filename(title), int(channel), msg_id, override_id=override_id)
         if metadata_info is None:
             LOGGER.warning(f"Metadata failed for edited file: {title} (ID: {msg_id})")
@@ -422,6 +403,9 @@ async def file_edited_handler(client: Client, message: Message):
         title = _finalize_title(title, metadata_info)
         encoded = metadata_info.get("encoded_string") or await encode_string({"chat_id": int(channel), "msg_id": msg_id})
         apply_video_thumb_to_metadata(metadata_info, message, encoded)
+        # Only now: a failed lookup leaves the old entry. Remembered first, so a crash in between is retried
+        await _remember(message.chat.id, msg_id)
+        await db.remove_media_part(int(channel), msg_id)
         await file_queue.put((metadata_info, int(channel), msg_id, size, raw_size, title))
     except Exception as e:
         LOGGER.error(f"Error handling edited generic file {message.id}: {e}")

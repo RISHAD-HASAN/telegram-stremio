@@ -1,6 +1,7 @@
 """A failed media session is not kept, stopped bots leave nothing behind, bad links are a 400. Run: python -m pytest tests"""
 
 import asyncio
+import gc
 from types import SimpleNamespace
 
 import pytest
@@ -596,3 +597,144 @@ def test_what_was_asked_before_an_outage_is_asked_again_when_the_connection_is_b
     session.stop, session.start = stop, start
     asyncio.run(pyrofork_bot._restart(session))
     assert old.event.is_set() and not new.event.is_set()
+
+
+# extra clients
+
+KIB = 1024
+PIECES = 12
+
+
+def media(media_id=1):
+    return SimpleNamespace(dc_id=4, media_id=media_id, file_size=PIECES * KIB, access_hash=1,
+                           file_reference=b"", thumbnail_size="")
+
+
+class Pieces:
+    """A media session that notes which pieces it was asked for."""
+
+    def __init__(self):
+        self.asked = []
+
+    async def send(self, request, timeout):
+        self.asked.append(request.offset // KIB)
+        await _sleep(0.001)
+        return SimpleNamespace(bytes=bytes([request.offset // KIB]) * request.limit)
+
+
+def extra_client(opens, error=None):
+    """A streamer with no session yet for DC 4; opening one waits for `opens`."""
+    client = quiet(bot())
+    del client.media_sessions[4]
+    streamer = ByteStreamer(client)
+    session = Pieces()
+
+    async def open_session(dc_id):
+        await opens.wait()
+        if error:
+            raise error
+        return session
+
+    streamer._open_media_session = open_session
+    return streamer, session
+
+
+async def stream_with(*extra_clients):
+    client = quiet(bot())
+    client.media_sessions[4] = main = Pieces()
+    body = await asyncio.wait_for(ByteStreamer(client).prefetch_stream(
+        media(), 0, 0, 0, KIB, PIECES, KIB, prefetch=1, parallelism=1, report_playback=False,
+        extra_clients=list(extra_clients),
+    ), 5)
+    return body, main
+
+
+WHOLE = b"".join(bytes([n]) * KIB for n in range(PIECES))
+
+
+async def rest(body):
+    return b"".join([chunk async for chunk in body])
+
+
+def test_an_extra_client_with_an_open_session_joins_before_the_first_piece():
+    async def run():
+        streamer = ByteStreamer(quiet(bot()))
+        streamer.client.media_sessions[4] = extra = Pieces()
+        body, main = await stream_with((1, streamer, media()))
+        assert not custom_dl._joining  # joined already, not in the background
+        assert await rest(body) == WHOLE
+        assert main.asked == list(range(0, PIECES, 2)) and extra.asked == list(range(1, PIECES, 2))
+
+    asyncio.run(run())
+
+
+def test_the_first_bytes_do_not_wait_for_a_session_that_never_opens():
+    async def run():
+        streamer, extra = extra_client(asyncio.Event())
+        body, main = await stream_with((1, streamer, media()))
+        assert await asyncio.wait_for(rest(body), 5) == WHOLE
+        assert main.asked == list(range(PIECES)) and extra.asked == []
+        assert len(custom_dl._joining) == 1 and len(streamer._tasks) == 2
+        task = next(iter(custom_dl._joining))
+        assert not task.done()  # the end of the stream does not cancel it
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert not custom_dl._joining
+
+    asyncio.run(run())
+
+
+def test_an_extra_client_whose_session_opens_later_loads_later_pieces():
+    async def run():
+        opens = asyncio.Event()
+        streamer, extra = extra_client(opens)
+        body, main = await stream_with((1, streamer, media()))
+        first = await asyncio.wait_for(anext(body), 5)
+        opens.set()
+        assert first + await rest(body) == WHOLE
+        assert extra.asked and min(extra.asked) > 0
+        assert sorted(main.asked + extra.asked) == list(range(PIECES))
+        assert streamer.client.media_sessions[4] is extra and not custom_dl._joining
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("after_the_stream", [False, True])
+def test_an_extra_client_whose_session_fails_only_warns(monkeypatch, after_the_stream):
+    warnings, unhandled = [], []
+    monkeypatch.setattr(custom_dl.LOGGER, "warning", lambda *args, **kwargs: warnings.append(args))
+
+    async def run():
+        asyncio.get_running_loop().set_exception_handler(lambda loop, context: unhandled.append(context))
+        opens = asyncio.Event()
+        streamer, extra = extra_client(opens, OSError("no session"))
+        body, main = await stream_with((1, streamer, media()))
+        got = await asyncio.wait_for(anext(body), 5)
+        if not after_the_stream:
+            opens.set()
+        got += await rest(body)
+        opens.set()
+        await _sleep(0.01)
+        gc.collect()
+        assert got == WHOLE and main.asked == list(range(PIECES)) and extra.asked == []
+        assert not custom_dl._joining
+
+    asyncio.run(run())
+    assert len(warnings) == 1 and warnings[0][0].startswith("Skipping extra client")
+    assert unhandled == []
+
+
+@pytest.mark.parametrize("is_open", [True, False])
+def test_an_extra_client_with_other_media_never_joins(is_open):
+    async def run():
+        opens = asyncio.Event()
+        opens.set()
+        streamer, extra = extra_client(opens)
+        if is_open:
+            streamer.client.media_sessions[4] = extra
+        body, main = await stream_with((1, streamer, media(media_id=2)))
+        await _sleep(0.01)
+        assert await rest(body) == WHOLE
+        assert main.asked == list(range(PIECES)) and extra.asked == [] and not custom_dl._joining
+
+    asyncio.run(run())

@@ -30,7 +30,7 @@ def sources(monkeypatch, app_key, **file):
     monkeypatch.setattr(routes, "_file_number", number)
     monkeypatch.setattr(routes, "record_client", record)
     monkeypatch.setattr(routes, "client_ip_from", lambda _: "")
-    monkeypatch.setattr(routes, "prepare", lambda _: None)
+    monkeypatch.setattr(routes, "prepare", lambda *_: None)
     answer = asyncio.run(routes.get_streams("t", "movie", "tt1254207", SimpleNamespace(headers={}), {}))
     return [(s["name"], s["title"], s["url"].split("/")[-4]) for s in answer["streams"]]
 

@@ -40,6 +40,7 @@ _RECENT_CHUNK_TTL = 300
 _SPLIT_TYPES = BoundedDict(128)
 _CONTAINER_PROBE_BYTES = 4096
 _CONTAINER_PROBE_TIMEOUT = 1.0
+_joining: set = set()  # keeps late joins alive until they are done
 
 
 @dataclass
@@ -309,16 +310,24 @@ class ByteStreamer:
 
         session_pool = [(client_index, media_session, location_box, self)]
 
+        async def join_pool(ec_idx, ec_streamer, ec_file_id):
+            try:
+                if _media_identity(ec_file_id) != media_identity:
+                    return
+                ec_session = await ec_streamer._get_media_session(ec_file_id)
+                ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
+                session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
+            except Exception as e:
+                LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+
         if extra_clients:
             for ec_idx, ec_streamer, ec_file_id in extra_clients:
-                try:
-                    if _media_identity(ec_file_id) != media_identity:
-                        continue
-                    ec_session = await ec_streamer._get_media_session(ec_file_id)
-                    ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
-                    session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
-                except Exception as e:
-                    LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+                if ec_file_id.dc_id in ec_streamer.client.media_sessions:
+                    await join_pool(ec_idx, ec_streamer, ec_file_id)
+                else:  # opening a session takes seconds; the first byte must not wait for it
+                    task = asyncio.create_task(join_pool(ec_idx, ec_streamer, ec_file_id))
+                    _joining.add(task)
+                    task.add_done_callback(_joining.discard)
 
         cache_identity = None
         if rewind_scope and chat_id is not None and message_id is not None and chunk_size in (self.CHUNK_SIZE, 512 * 1024):

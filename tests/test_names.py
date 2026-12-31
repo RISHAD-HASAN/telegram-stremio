@@ -118,3 +118,17 @@ def test_an_unknown_episode_can_be_a_film(monkeypatch, name, found, title):
     monkeypatch.setattr(entry, "resolve_movie", film)
     result = asyncio.run(entry.resolve_name(clean_filename(name), 1, 1, anime_channel=False, encoded_string="x"))
     assert (result or {}).get("title") == title
+
+
+@pytest.mark.parametrize("name, cleaned", [
+    ("Матрица.mp4", "unknown_file"),  # else the title would be "mp4", which is a real film
+    ("Матрица 1999.mp4", "unknown_file"),  # ... or "1999"
+    ("Матрица (1999) 1080p BluRay x264.mkv", "unknown_file"),
+    ("Сериал S01E05 WEB-DL.mkv", "unknown_file"),
+    ("Матрица The Matrix 1999.mkv", "The Matrix 1999.mkv"),
+    ("Amélie 2001.mkv", "Amelie 2001.mkv"),
+    ("1917.mkv", "1917.mkv"),
+    ("Heat.mkv", "Heat.mkv"),
+])
+def test_what_is_left_of_a_title_in_another_alphabet_is_no_title(name, cleaned):
+    assert clean_filename(name) == cleaned

@@ -240,7 +240,7 @@ def test_close_does_not_stop_a_running_stream():
     size = 3 * 1024 * 1024
 
     class Session:
-        async def send(self, request):
+        async def send(self, request, timeout):
             await _sleep(0.01)
             return SimpleNamespace(bytes=bytes(max(0, min(request.limit, size - request.offset))))
 
@@ -266,7 +266,7 @@ def test_two_streams_share_what_they_download_at_the_same_time(monkeypatch):
     size, asked = 3 * 1024 * 1024, []
 
     class Session:
-        async def send(self, request):
+        async def send(self, request, timeout):
             asked.append(request.offset)
             await _sleep(0.05)
             return SimpleNamespace(bytes=bytes(size - request.offset if size - request.offset < request.limit else request.limit))
@@ -293,6 +293,38 @@ def test_two_streams_share_what_they_download_at_the_same_time(monkeypatch):
         assert await reading == size
         assert sorted(asked) == [0, 1024 * 1024, 2 * 1024 * 1024]
         assert not ByteStreamer._pending_page_reads
+
+    asyncio.run(run())
+
+
+def test_only_a_reader_that_goes_on_is_loaded_far_ahead():
+    """A player opens every part of a split film; on a slow line the others must leave it to the part that plays."""
+    size, asked = 40 * 1024 * 1024, []
+
+    class Session:
+        async def send(self, request, timeout):
+            assert timeout >= 60  # pyrogram's own limit of 15 s is too short for a slow line
+            asked.append(request.offset)
+            await _sleep(0.001)
+            return SimpleNamespace(bytes=bytes(request.limit))
+
+    async def run():
+        client = quiet(bot())
+        client.media_sessions[4] = Session()
+        streamer = ByteStreamer(client)
+        file_id = SimpleNamespace(dc_id=4, media_id=1, file_size=size, access_hash=1, file_reference=b"", thumbnail_size="")
+        body = await streamer.prefetch_stream(
+            file_id, 0, 0, 0, 1024 * 1024, 40, 1024 * 1024, prefetch=2, parallelism=8, report_playback=False,
+        )
+        await anext(body)
+        await _sleep(0.1)
+        assert len(asked) <= 7
+        for _ in range(15):
+            await anext(body)
+        await _sleep(0.1)
+        assert len(asked) >= 28
+        await body.aclose()
+        streamer.close()
 
     asyncio.run(run())
 
@@ -547,3 +579,20 @@ def test_the_link_of_an_indexed_split_or_zip_file_still_plays(monkeypatch, start
     assert served == [[1, 2], [1, 2]] and len(started) == 1
     response = http.get(url("edl", identifier), follow_redirects=False)
     assert response.status_code in (302, 307) and response.headers["location"] == url("dl", identifier)
+
+
+def test_what_was_asked_before_an_outage_is_asked_again_when_the_connection_is_back():
+    from Backend.pyrofork import bot as pyrofork_bot
+    old, new = SimpleNamespace(event=asyncio.Event()), SimpleNamespace(event=asyncio.Event())
+    session = SimpleNamespace(results={1: old})
+
+    async def stop():
+        pass
+
+    async def start():
+        assert not old.event.is_set()
+        session.results[2] = new
+
+    session.stop, session.start = stop, start
+    asyncio.run(pyrofork_bot._restart(session))
+    assert old.event.is_set() and not new.event.is_set()

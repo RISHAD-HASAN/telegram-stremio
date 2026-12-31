@@ -7,11 +7,13 @@ import pytest
 from pyrogram.enums import ChatType
 
 from Backend.config import Telegram
+from Backend.helper import file_db
 from Backend.helper import scan_manager as module
 from Backend.helper.metadata.common import IMDB_CACHE
 from Backend.helper.scan_manager import ScanManager
 from Backend.helper.settings_manager import Settings, SettingsManager
 from Backend.pyrofork import bot
+from Backend.pyrofork.plugins import receiver
 
 CHAT, OTHER = "-1001111111", "-1002222222"
 
@@ -216,3 +218,39 @@ def test_the_copy_that_stays_is_not_a_deleted_file():
     scanner._db = SimpleNamespace(_dup_key=lambda q: q["name"])
     scanner._collect(copies, "Film", "movie", 0)
     assert [e["id"] for e in scanner.state["groups"][0]["entries"]] == ["a", "b"]
+
+
+def test_a_file_whose_title_server_stays_busy_is_tried_at_the_next_start(scan, monkeypatch):
+    lookup, remembered = module.metadata, []
+
+    async def busy(name, channel, msg_id, **_):
+        if msg_id != 3:
+            return await lookup(name, channel, msg_id)
+        monkeypatch.setattr(module.cinemeta, "failed_requests", module.cinemeta.failed_requests + 1)
+
+    async def remember(*message):
+        remembered.append(message)
+
+    monkeypatch.setattr(module, "metadata", busy)
+    monkeypatch.setattr(receiver, "_remember", remember)
+    state = asyncio.run(scan.run(Account(**{CHAT: 7}), [CHAT]))
+    assert state["status"] == "completed" and (int(CHAT), 3) in remembered
+
+
+def test_a_full_disk_stops_the_scan_where_the_files_are_not_saved(scan, monkeypatch):
+    async def go():
+        async def full(info, msg_id, **_):
+            if msg_id == 7:
+                monkeypatch.setattr(file_db, "failed_saves", file_db.failed_saves + 1)
+                return None
+            return msg_id
+
+        save = scan.manager._db.insert_media
+        scan.manager._db.insert_media = full
+        state = await scan.run(Account(**{CHAT: 12}), [CHAT])
+        assert state["status"] == "error" and "from id 6" in state["error"] and "disk" in state["error"]
+        scan.manager._db.insert_media = save
+        account = Account(**{CHAT: 12})
+        state = await scan.run(account, [CHAT])
+        assert state["status"] == "completed" and account.read[0] == (CHAT, 6)
+    asyncio.run(go())

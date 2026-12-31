@@ -65,9 +65,9 @@ def test_the_first_play_starts_without_the_joins_and_learns_them(library):
 
     first, jumps, second, later, running = asyncio.run(run())
     second_part = hidden("b", mkv(b"same fonts"))
-    assert first == f"# mpv EDL v0\n%1%a,0.000,title=Part 1\n%{len(second_part)}%{second_part},0.000,title=Part 2\n"
+    assert first == f"# mpv EDL v0\n%1%a,0.000,title=\u2060\n%{len(second_part)}%{second_part},0.000,title=\u2060\n"
     assert jumps == [[90000, 100000, 100500]]
-    assert second == f"# mpv EDL v0\n%1%a,0.000,90.000,title=Part 1\n%{len(second_part)}%{second_part},0.500,title=Part 2\n"
+    assert second == f"# mpv EDL v0\n%1%a,0.000,90.000,title=\u2060\n%{len(second_part)}%{second_part},0.500,title=\u2060\n"
     assert later == [] and running == {}  # nothing repeats in a trimmed file
 
 
@@ -116,7 +116,7 @@ def test_joins_saved_by_an_older_version_still_work(library):
 def test_only_fonts_that_the_first_part_has_are_hidden(library, second):
     async def run():
         await edl._store().update_one({"_id": library}, {"$set": {
-            "seams": [None], "layouts": [edl.read_layout(mkv(f)) for f in (b"same fonts", second)]}}, upsert=True)
+            "seams": [None], "all_fonts": True, "layouts": [edl.read_layout(mkv(f)) for f in (b"same fonts", second)]}}, upsert=True)
         return await edl.open_edl(library, ["a", "b"])
 
     assert "hide" not in asyncio.run(run())
@@ -176,7 +176,7 @@ def test_what_the_player_asks_for_next_is_read_at_once(library, monkeypatch):
 
     asyncio.run(run())
     pictures = mkv(b"same fonts").index(bytes.fromhex("1f43b675"))
-    assert sorted(start for _, start in spots) == sorted([first + 200, pictures] * 2)
+    assert sorted(start for _, start in spots) == sorted([0, first + 200, pictures] * 2)  # start, index, pictures after the fonts
 
 
 @pytest.mark.parametrize("head", [b"", MKV, MKV + b"\x00" * 40, b"\x00\x00\x00\x20ftypisom" + b"\x00" * 40, mkv(b"")])
@@ -242,7 +242,7 @@ def test_the_index_of_an_mkv_file_shows_where_the_next_part_begins(monkeypatch, 
         "c": movie([(0, [frame(1, 0, b"new scene"), frame(2, 0, b"sound")])], 5_000 * ms, unit),
     }
     monkeypatch.setattr(edl, "_read", lambda url, start, length: files[url][start:start + length])
-    assert edl.find_seams(["a", "b", "c"]) == [pytest.approx((5.08, 0.08, 10.0)), pytest.approx((20.0, 0.0, 20.0))]
+    assert edl.find_seams(["a", "b", "c"]) == [pytest.approx((5.08, 0.08, 10.0)), pytest.approx((0.08, 0.0, 20.0))]
 
 
 def test_a_film_resumes_at_the_keyframe_before(library, monkeypatch):
@@ -314,6 +314,47 @@ def test_other_files_are_searched_with_ffprobe(library, monkeypatch):
     assert asyncio.run(run()) == [[90000, 100000, 100500]]
 
 
+def test_a_subtitle_after_the_last_picture_does_not_make_the_film_stand_still(monkeypatch):
+    last = [frame(1, 0, b"last scene"), frame(2, 900, b"sound"), frame(3, 990, b"text")]
+    file = movie([(0, [frame(1, 0, b"first")]), (9000, last)], 14_000)
+    files = {"a": file, "b": movie([(0, [frame(1, 0, b"new scene"), frame(2, 0, b"sound")])], 5_000)}
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: files[url][start:start + length])
+    assert edl.find_seams(["a", "b"]) == [pytest.approx((9.9, 0.0, 14.0))]
+    assert edl._end("a", file, file.rindex(bytes.fromhex("1f43b675")), 10.0) == 10.0  # only the length of the last picture
+    # An index before the pictures does not say where they end
+    assert edl._end("a", file, len(file), 14.0) == 14.0
+
+
+def test_joins_of_an_older_version_without_an_overlap_are_searched_again(library, monkeypatch):
+    searches = []
+    monkeypatch.setattr(edl, "find_seams", lambda urls: searches.append(1) or [(97.0, 0.0, 100.0)])
+
+    async def run():
+        await edl._store().insert_one({"_id": library, "seams": [[100.0, 0.0, 100.0]]})
+        for _ in range(2):
+            text = await edl.open_edl(library, ["a", "b"])
+            await asyncio.gather(*edl._warming, *edl._searches.values())
+        return text
+
+    assert "a,0.000,97.000," in asyncio.run(run()) and len(searches) == 1
+
+
+@pytest.mark.parametrize("at, found", [(600 * 1024, True), (20 << 20, False)])
+def test_fonts_behind_a_long_list_of_tracks_are_found(monkeypatch, at, found):
+    fonts = element("1941a469", b"font" * 100)
+
+    def file(place):
+        seek = element("114d9b74", element("4dbb", element("53ab", bytes.fromhex("1941a469")) + element("53ac", place.to_bytes(4, "big"))))
+        return element("1a45dfa3", b"x") + element("18538067", seek + element("ec", b"\x00" * (at - len(seek))) + fonts), len(seek)
+
+    data, _ = file(0)
+    place = data.index(fonts) - next(content for name, _, content, _ in edl._elements(data) if name == edl.SEGMENT)
+    data, _ = file(place)
+    monkeypatch.setattr(edl, "_read", lambda url, start, length: data[start:start + length])
+    layout = edl._layout("a", edl.read_head("a"))
+    assert layout["fonts"] == ([data.index(fonts), len(fonts)] if found else None)
+
+
 def test_a_film_that_was_prepared_is_trimmed_at_the_first_play(library, monkeypatch):
     read = []
     monkeypatch.setattr(edl, "_read", lambda url, start, length: read.append((start, length)))
@@ -344,4 +385,4 @@ def test_a_single_file_is_prepared_and_errors_are_harmless(library, monkeypatch)
         await asyncio.gather(*edl._warming)
 
     asyncio.run(run())
-    assert len(read) == 3  # the index, the first pictures, the fonts
+    assert len(read) == 4  # the start, the index, the first pictures, the fonts

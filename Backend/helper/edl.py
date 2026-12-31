@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time as clock
 from concurrent.futures import ThreadPoolExecutor
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 from Backend import db
 from Backend.config import Telegram
@@ -39,8 +39,11 @@ SIMPLE_BLOCK, BLOCK_GROUP, BLOCK = (bytes.fromhex(x) for x in ("a3", "a0", "a1")
 VIDEO, AUDIO = 1, 2
 
 
+_open_own = build_opener(ProxyHandler({})).open  # this server itself, never through the proxy of the system
+
+
 def _read(url: str, start: int, length: int) -> bytes:
-    with urlopen(Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"}), timeout=60) as r:
+    with _open_own(Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"}), timeout=60) as r:
         return r.read()
 
 
@@ -92,6 +95,19 @@ def read_layout(head: bytes) -> dict:
     return found
 
 
+# read_layout of a part, also when its fonts begin after read_head, behind a long list of tracks
+def _layout(url: str, head: bytes) -> dict:
+    layout = read_layout(head)
+    if layout["entry"] and not layout["fonts"]:
+        start, length = layout["entry"]
+        place = dict(_children(_children(head[start:start + length])[0][1]))[SEEK_POSITION]
+        at = next(content for name, _, content, _ in _elements(head) if name == SEGMENT) + _number(place)
+        if at < 16 << 20:  # else they are at the end of the file
+            name, _, _, size = next(_elements(_read(url, at, 16)))
+            layout["fonts"] = [at, size] if name == ATTACHMENTS else None
+    return layout
+
+
 def _without_fonts(url: str, layout: dict) -> str:
     places = [f"{start}-{length}" for start, length in filter(None, (layout["entry"], layout["fonts"]))]
     return f"{url}?hide={','.join(places)}" if layout["fonts"] else url
@@ -99,7 +115,8 @@ def _without_fonts(url: str, layout: dict) -> str:
 
 # Reads what a player will ask for next, one piece after the other, all at once: the server keeps it in memory for a while
 async def _warm(urls: list, layouts: list) -> None:
-    spots = [(url, layout["cues"], 4 << 20) for url, layout in zip(urls, layouts) if layout["cues"]]
+    spots = [(url, 0, 512 * 1024) for url in urls]
+    spots += [(url, layout["cues"], 4 << 20) for url, layout in zip(urls, layouts) if layout["cues"]]
     spots += [(url, sum(layout["fonts"]), 512 * 1024) for url, layout in zip(urls, layouts) if layout["fonts"]]
     await asyncio.gather(*(asyncio.to_thread(_read, *spot) for spot in spots), return_exceptions=True)
 
@@ -206,6 +223,18 @@ def _index(url: str, head: bytes) -> list:
     return found
 
 
+# When the pictures and the sound of an MKV file end. Its length can be seconds more, up to the end of the last subtitle,
+# and the film would stand still for that long.
+def _end(url: str, head: bytes, last_cluster: int, duration: float) -> float:
+    unit, _, types, _ = _read_info(head)
+    index = read_layout(head)["cues"]
+    if index < last_cluster:
+        return duration  # the index is not behind the pictures, so nobody knows how far to read
+    frames = _frames(_read(url, last_cluster, index - last_cluster), types)
+    end = max(time for kind, time, _ in frames if kind in (VIDEO, AUDIO)) * unit
+    return end if end < duration - 0.5 else duration  # no jump for the length of the last picture
+
+
 # What _seam finds, for MKV files and without ffprobe: `nxt` begins with a keyframe, and the index of `cur` knows where
 # its own keyframes are. That takes a few MB instead of the last minute, and works on Android.
 def _mkv_seam(cur: str, nxt: str) -> tuple:
@@ -231,7 +260,7 @@ def _mkv_seam(cur: str, nxt: str) -> tuple:
         kind, _, frame = next(_frames(_read(cur, cluster + content + block, 256 * 1024), types))
         if frame == picture:
             return time + begin - video * next_unit, begin, duration
-    return duration, 0.0, duration  # they don't overlap
+    return _end(cur, head, keyframes[-1][1], duration), 0.0, duration  # they don't overlap
 
 
 # One seam per pair of neighbours
@@ -262,9 +291,9 @@ async def _search(stream_id: str, layouts: list) -> None:
             LOGGER.info(f"[EDL] joins not found in the index: {e!r}")
             await asyncio.sleep(SEARCH_DELAY)
             seams = await asyncio.to_thread(find_seams, urls, _seam)
-        await _store().update_one({"_id": stream_id}, {"$set": {"seams": seams}}, upsert=True)
+        await _store().update_one({"_id": stream_id}, {"$set": {"seams": seams, "ends": True}}, upsert=True)
     except Exception as e:  # e.g. ffprobe missing: the next play tries again
-        LOGGER.warning(f"[EDL] joins not trimmed: {e}")
+        LOGGER.warning(f"[EDL] joins not trimmed: {type(e).__name__}")  # the text of e can have the secret address
     finally:
         del _searches[stream_id]
 
@@ -274,15 +303,22 @@ async def _open(stream_id: str) -> tuple:
     async with _locks.setdefault(stream_id, asyncio.Lock()):
         known = await _store().find_one({"_id": stream_id}) or {}
         own_urls = await _own_urls(stream_id)
-        if "layouts" not in known and known.get("seams", ...) is not None:
+        # Older versions did not look for fonts far behind the start ("all_fonts")
+        if known.get("seams", ...) is not None and ("layouts" not in known or "all_fonts" not in known and any(
+                layout["entry"] and not layout["fonts"] for layout in known["layouts"])):
             heads = await asyncio.gather(*(asyncio.to_thread(read_head, url) for url in own_urls))
-            found = {"layouts": [read_layout(head) for head in heads]} if is_standalone(heads[1]) else {"seams": None}
+            found = {"seams": None}
+            if is_standalone(heads[1]):
+                layouts = await asyncio.gather(*(asyncio.to_thread(_layout, *part) for part in zip(own_urls, heads)))
+                found = {"layouts": layouts, "all_fonts": True}
             await _store().update_one({"_id": stream_id}, {"$set": found}, upsert=True)
             known |= found
     seams, layouts = known.get("seams", ...), known.get("layouts")
     if seams is not None:
         _keep(_warm(own_urls, layouts))
-        if seams is ... and stream_id not in _searches:
+        # Older versions took the length of a part for the end of its pictures
+        old = seams is not ... and "ends" not in known and any(not seam or len(seam) < 3 or seam[0] == seam[2] for seam in seams)
+        if (seams is ... or old) and stream_id not in _searches:
             _searches[stream_id] = asyncio.create_task(_search(stream_id, layouts))
     return seams, layouts
 
@@ -300,7 +336,7 @@ async def _prepare(stream_id: str) -> None:
         if len(urls) > 1:
             layouts = (await _open(stream_id))[1]
         else:
-            layouts = [read_layout(await asyncio.to_thread(read_head, urls[0]))]
+            layouts = [await asyncio.to_thread(_layout, urls[0], await asyncio.to_thread(read_head, urls[0]))]
             await _warm(urls, layouts)
         if layouts and layouts[0]["fonts"] and not ANDROID:  # up to 45 MB: too much for mobile data
             await asyncio.to_thread(_read, urls[0], 0, sum(layouts[0]["fonts"]))
@@ -386,10 +422,15 @@ async def jumps(stream_id: str) -> list | None:
     return found
 
 
+# mpv makes a chapter of every part, with the address as its name if there is none. This name is an invisible character,
+# by which the Nuvio app knows these chapters and leaves them out (PlayerChapters.kt).
+PART_TITLE = "\u2060"
+
+
 def build_edl(urls: list, seams: list) -> str:
     lines, start = ["# mpv EDL v0"], 0.0
-    for n, (url, seam) in enumerate(zip(urls, [*seams, None]), 1):
+    for url, seam in zip(urls, [*seams, None]):
         length = f",{seam[0] - start:.3f}" if seam else ""
-        lines.append(f"%{len(url.encode())}%{url},{start:.3f}{length},title=Part {n}")  # players show the address without it
+        lines.append(f"%{len(url.encode())}%{url},{start:.3f}{length},title={PART_TITLE}")
         start = seam[1] if seam else 0.0
     return "\n".join(lines) + "\n"

@@ -8,6 +8,7 @@ season 2 of "Bleach" is Thousand-Year Blood War.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from datetime import date
 from typing import List, Optional
 
@@ -41,9 +42,9 @@ async def _nuvio_page(imdb_id: str) -> List[dict]:
     return await cached_call(IMDB_CACHE, f"nuvio_page::{imdb_id}", "nuvio_page", _produce)
 
 
-def _days_apart(a, b) -> Optional[int]:
+def _day(released) -> Optional[int]:
     try:
-        return abs((date.fromisoformat(str(a)[:10]) - date.fromisoformat(str(b)[:10])).days)
+        return date.fromisoformat(str(released)[:10]).toordinal()
     except ValueError:
         return None
 
@@ -61,8 +62,9 @@ def _name_has_title(name, title) -> bool:
 def match_page(page: List[dict], files: List[dict], imdb_page: List[tuple]) -> List[Optional[dict]]:
     """The entry of `files` for each episode of the page, or None. No two episodes get the same one."""
     regular = [f for f in files if f["season"]]
-    found = [match_episode(v, i, regular, imdb_page) if regular else None for i, v in enumerate(page)]
     own = {(f["season"], f["episode"]): f for f in regular if f["imdb_id"] == regular[0]["imdb_id"]}
+    days = sorted((day, n) for n, f in enumerate(regular) if (day := _day(f["released"])) is not None)
+    found = [match_episode(v, i, regular, own, days, imdb_page) for i, v in enumerate(page)]
     places = [own.get(e[:2]) for e in imdb_page[:len(page)]] + [None] * (len(page) - len(imdb_page))
     used = {id(f) for f in found if f}
 
@@ -107,20 +109,29 @@ def _matched(imdb_id: str, page: List[dict], files: List[dict], imdb_page: List[
     return _matches[imdb_id][1]
 
 
-def match_episode(wanted: dict, position: int, files: List[dict], imdb_page: List[tuple]) -> Optional[dict]:
+def match_episode(
+    wanted: dict, position: int, files: List[dict], own: dict, days: List[tuple], imdb_page: List[tuple],
+) -> Optional[dict]:
     """The entry of `files` that is the wanted page episode, or None.
 
-    `files` has dicts with imdb_id, season, episode, title and released, without specials; those of the series itself come first.
+    `files` has dicts with imdb_id, season, episode, title and released, without specials; those of the series itself
+    come first. `own` has the latter by (season, episode), and `days` is the sorted (air day, index in `files`).
     """
-    own = {(f["season"], f["episode"]): f for f in files if f["imdb_id"] == files[0]["imdb_id"]}
     same_number = own.get((wanted["season"], wanted["episode"]))
     same_place = own.get(imdb_page[position][:2]) if position < len(imdb_page) else None
 
+    wanted_day = _day(wanted.get("released"))
+
     def gap(f):
-        return _days_apart(f["released"], wanted.get("released"))
+        day = _day(f["released"])
+        return None if day is None or wanted_day is None else abs(day - wanted_day)
 
     # Titles come back in later seasons ("Parting"), so the air date must be near as well
-    near = sorted((f for f in files if gap(f) is not None and gap(f) <= _NEAR_DAYS), key=gap)
+    # A show can have over a thousand episodes, so only the days around are looked at
+    around = [] if wanted_day is None else days[
+        bisect_left(days, (wanted_day - _NEAR_DAYS,)):bisect_left(days, (wanted_day + _NEAR_DAYS + 1,))
+    ]
+    near = [files[n] for _, n in sorted((abs(day - wanted_day), n) for day, n in around)]
     for f in (same_number, same_place):
         if f and _same_title(f["title"], wanted.get("title")):
             return f

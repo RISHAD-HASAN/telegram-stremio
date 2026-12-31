@@ -132,7 +132,7 @@ async def decay_client_failures() -> None:
 def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
     # Telegram takes about 0.3 s to answer, so 4 requests at once would hold a fast line back to 7 MB/s after a jump
     parallelism = 8 if Telegram.LOGIN_MODE else min(max(math.ceil(client_count / 5), 2), 6)
-    prefetch = 8
+    prefetch = 2 if Telegram.LOGIN_MODE else 8  # more is loaded ahead by the reader itself, see may_schedule
     return parallelism, prefetch
 
 
@@ -226,7 +226,7 @@ async def _resolve_split_filename_mime(streamer: ByteStreamer, file_id):
 
 
 def _content_disposition(file_name, disposition="inline"):
-    ascii_fallback = file_name.encode("ascii", "ignore").decode("ascii").replace('"', "").strip() or "file"
+    ascii_fallback = re.sub(r'[^\x20-\x7e]|"', "", file_name).strip() or "file"
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(file_name, safe='')}"
 
 

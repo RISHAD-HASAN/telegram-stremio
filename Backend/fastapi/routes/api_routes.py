@@ -1124,9 +1124,23 @@ async def update_settings_api(payload: dict) -> dict:
         if not channel.startswith("-100") or not channel[4:].isdigit() or len(channel) < 8:
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid {field}: '{channel}'. Only channel IDs in -100xxxxxxxxxx format are accepted."
+                detail=f"Invalid {field}: '{channel}'. Paste the link of a post in the channel, or its ID like -100xxxxxxxxxx."
             )
         return channel
+
+    for field in {"auth_channels", "anime_channels"} & payload.keys():
+        from Backend.pyrofork.clients import channel_id
+        found = []
+        for channel in payload[field]:
+            try:
+                number = await channel_id(channel)
+            except Exception as e:
+                LOGGER.error(f"Could not look up a channel by its name: {e}")
+                raise HTTPException(status_code=502, detail="Telegram did not answer. Try again.")
+            if number is None:
+                raise HTTPException(status_code=400, detail=f"No channel or group found for {channel}.")
+            found.append(number)
+        payload[field] = found
 
     if "auth_channels" in payload:
         cleaned = []

@@ -139,6 +139,7 @@ def clean_filename(filename: str) -> str:
 
     # Has to run before the emoji pattern, whose ranges cover these characters.
     filename = fold_to_ascii(filename)
+    foreign = any(ch.isalpha() and not ch.isascii() for ch in filename)
 
     # URLs and hashtags. Whole URLs first, so an IMDb link in the caption does
     # not leave fragments behind; callers read ids from the raw caption.
@@ -176,7 +177,11 @@ def clean_filename(filename: str) -> str:
     # Whitespace
     filename = re.sub(r"\s+", " ", filename).strip().replace(" .", ".")
 
-    return filename if filename else "unknown_file"
+    # A title in another alphabet is gone by now. What is left, such as the year, would be taken for the title
+    title = re.sub(r"\.\w{2,4}$", "", filename)
+    if foreign:
+        title = _TECH_ANCHOR_RE.split(title, maxsplit=1)[0]
+    return filename if re.search(r"[A-Za-z]" if foreign else r"[A-Za-z0-9]", title) else "unknown_file"
 
 
 _MISSING_EXT_DOT_RE = re.compile(r"(?i)[ _](mkv|mp4)$")

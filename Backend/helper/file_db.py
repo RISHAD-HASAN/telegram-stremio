@@ -7,6 +7,9 @@ from mongomock.collection import Collection
 from mongomock.mongo_client import MongoClient
 from mongomock.store import CollectionStore, DatabaseStore, ServerStore
 from mongomock_motor import AsyncMongoMockClient, AsyncMongoMockDatabase
+from pymongo.errors import DuplicateKeyError
+
+from Backend.logger import LOGGER
 
 
 # MongoDB's interface over one SQLite file, for login mode. mongomock answers the
@@ -32,7 +35,13 @@ class _FileCollection(CollectionStore):
         self._conn.execute("REPLACE INTO docs VALUES (?, ?, ?, ?)", (*self._scope, _key(doc["_id"]), bson.encode(doc)))
 
     def __delitem__(self, key) -> None:
-        self._conn.execute("DELETE FROM docs WHERE db = ? AND col = ? AND id = ?", (*self._scope, _key(key)))
+        spot = "FROM docs WHERE db = ? AND col = ? AND id = ?", (*self._scope, _key(key))
+        try:
+            self._conn.execute(f"DELETE {spot[0]}", spot[1])
+        except sqlite3.Error:
+            # What is not in the file was refused by it just now, and only has to leave the memory
+            if self._conn.execute(f"SELECT 1 {spot[0]}", spot[1]).fetchone():
+                raise
         super().__delitem__(key)
 
     def drop(self) -> None:
@@ -65,12 +74,19 @@ class _FileServer(ServerStore):
 # mongomock changes documents in place; this check is the one step that both a new
 # and a changed document pass last, so the file is written here
 _ensure_uniques = Collection._ensure_uniques
+failed_saves = 0
 
 
 def _ensure_uniques_and_save(self, doc):
+    global failed_saves
     _ensure_uniques(self, doc)
     if isinstance(self._store, _FileCollection):
-        self._store.save(doc)
+        try:
+            self._store.save(doc)
+        except sqlite3.Error as e:  # e.g. a full disk
+            failed_saves += 1
+            LOGGER.error(f"The library file could not be written: {e}")
+            raise DuplicateKeyError(f"not saved: {e}") from e  # the one error after which mongomock undoes the change
 
 
 Collection._ensure_uniques = _ensure_uniques_and_save
@@ -92,17 +108,41 @@ async def _command_with_size(self, command, *args, **kwargs):
 AsyncMongoMockDatabase.command = _command_with_size
 
 
+def _connect(path: Path) -> sqlite3.Connection:
+    # Each statement is its own transaction; WAL keeps the file whole if the app is killed
+    conn = sqlite3.connect(path, isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS docs (db TEXT, col TEXT, id BLOB, doc BLOB, PRIMARY KEY (db, col, id))"
+        )
+        problem = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+        if problem != "ok":
+            raise sqlite3.DatabaseError(problem)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
 def open_file_db(path: str) -> AsyncMongoMockClient:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Each statement is its own transaction; WAL keeps the file whole if the app is killed
-    conn = sqlite3.connect(path, isolation_level=None)
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS docs (db TEXT, col TEXT, id BLOB, doc BLOB, PRIMARY KEY (db, col, id))"
-    )
+    damaged = False
+    try:
+        conn = _connect(path)
+    except sqlite3.OperationalError:  # locked, no rights or a full disk: the file itself is fine
+        raise
+    except sqlite3.DatabaseError as e:
+        # A disk error or power cut. The app could never start again with this file, so it is put aside
+        LOGGER.error(f"{path.name} is damaged and starts empty, the old file is kept as {path.name}.damaged: {e}")
+        for end in ("", "-wal", "-shm"):
+            if (old := Path(f"{path}{end}")).exists():
+                old.replace(f"{path}.damaged{end}")
+        conn, damaged = _connect(path), True
     client = AsyncMongoMockClient(mock_mongo_client=MongoClient(_store=_FileServer(conn)))
     client.library_path = path
+    client.was_damaged = damaged
     client.close = conn.close
     return client

@@ -29,6 +29,9 @@ RECENT_STREAMS = deque(maxlen=20)
 STALE_STREAM_IDLE = 180
 _STALE_CLEANER_STARTED = False
 _MULTI_READ_AHEAD_CHUNKS = 16
+# On a slow line all requests of all readers share it. After 15 s everything they had loaded was thrown away, again and
+# again, and the video never went on.
+ANSWER_SECONDS = 60
 
 # Keep at most 128 MiB of recently fetched Direct chunks per process, 64 MiB on a phone. What edl.prepare read must
 # still be there when the user has chosen a stream.
@@ -282,6 +285,7 @@ class ByteStreamer:
         queue_maxsize = max(1, prefetch)
         q: asyncio.Queue = asyncio.Queue(maxsize=queue_maxsize)
         stop_event = asyncio.Event()
+        taken = 0
 
         media_identity = _media_identity(file_id)
         media_session = await self._get_media_session(file_id)
@@ -348,9 +352,10 @@ class ByteStreamer:
                         c_session.send(
                             raw.functions.upload.GetFile(
                                 location=location, offset=off, limit=chunk_size
-                            )
+                            ),
+                            timeout=ANSWER_SECONDS,
                         ),
-                        timeout=15.0,
+                        timeout=ANSWER_SECONDS,
                     )
                     chunk_bytes = getattr(r, "bytes", None) if r else None
                     actual = len(chunk_bytes) if chunk_bytes is not None else 0
@@ -400,14 +405,14 @@ class ByteStreamer:
             # Keep free slots fetching while a slow chunk holds up ordered delivery.
             window_size = _MULTI_READ_AHEAD_CHUNKS if max_parallel > 1 else 1
 
+            # A player opens every part of a split film but reads on in one: load far ahead only for a reader that goes on.
+            def may_schedule():
+                return len(scheduled_tasks) < min(window_size, 2 + taken) and next_to_schedule < part_count
+
             def fill_window():
                 nonlocal next_to_schedule
                 in_flight = {task for task in scheduled_tasks if not task.done()}
-                while (
-                    len(in_flight) < max_parallel
-                    and len(scheduled_tasks) < window_size
-                    and next_to_schedule < part_count
-                ):
+                while len(in_flight) < max_parallel and may_schedule():
                     off = offset + next_to_schedule * chunk_size
                     task = asyncio.create_task(fetch_chunk_with_retries(next_to_schedule, off))
                     scheduled_tasks.append(task)
@@ -419,7 +424,7 @@ class ByteStreamer:
                 in_flight = fill_window()
                 while scheduled_tasks and not stop_event.is_set():
                     next_task = scheduled_tasks[0]
-                    if not next_task.done() and len(scheduled_tasks) < window_size and next_to_schedule < part_count:
+                    if not next_task.done() and may_schedule():
                         await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
                         if not next_task.done():
                             in_flight = fill_window()
@@ -445,6 +450,7 @@ class ByteStreamer:
             await q.put((None, None))
 
         async def consumer_generator():
+            nonlocal taken
             stream_entry["last_ts"] = time.time()
             if report_playback:
                 ACTIVE_STREAMS[stream_id] = stream_entry
@@ -480,6 +486,7 @@ class ByteStreamer:
                         break
 
                     off, chunk = off_chunk
+                    taken += 1
                     if off is None and chunk is None:
                         break
 

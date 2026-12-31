@@ -1,6 +1,7 @@
 import asyncio
 import secrets
 import time
+from contextlib import contextmanager
 
 from pyrogram import Client, raw
 from pyrogram.errors import (
@@ -11,10 +12,14 @@ from pyrogram.errors import (
     PasswordHashInvalid,
     PhoneCodeExpired,
     PhoneCodeInvalid,
+    PhoneNumberBanned,
+    PhoneNumberFlood,
     PhoneNumberInvalid,
+    PhonePasswordFlood,
     SessionPasswordNeeded,
     Unauthorized,
 )
+from pyrogram.types import User
 
 import Backend.pyrofork.bot as botmod
 from Backend import db
@@ -26,6 +31,23 @@ from Backend.logger import LOGGER
 _PENDING = {}
 _PENDING_TTL = 600
 LOG_OUT_SECONDS = 5
+CONNECT_SECONDS = 25
+
+
+# What can go wrong at every step of a login, in words that help the person logging in
+@contextmanager
+def _plain_errors():
+    try:
+        yield
+    except FloodWait as e:
+        wait = f"{e.value} seconds" if e.value < 120 else f"{e.value // 60 + 1} minutes" if e.value < 7200 else f"{e.value // 3600 + 1} hours"
+        raise ValueError(f"Too many attempts. Try again in {wait}.")
+    except (PhoneNumberFlood, PhonePasswordFlood):
+        raise ValueError("Too many attempts with this number. Try again tomorrow.")
+    except PhoneNumberBanned:
+        raise ValueError("Telegram has banned this phone number.")
+    except (OSError, asyncio.TimeoutError):
+        raise ValueError("Telegram cannot be reached. Check your internet connection, and the date and time of this device. If your network blocks Telegram, use a VPN.")
 
 
 async def _cleanup_pending():
@@ -142,18 +164,21 @@ async def start_login(phone: str) -> dict:
         raise ValueError("API_ID / API_HASH are not configured.")
 
     client = Client(f"login_{secrets.token_hex(6)}", api_id=Telegram.API_ID, api_hash=Telegram.API_HASH, in_memory=True)
-    await client.connect()
     try:
-        sent = await client.send_code(phone)
-    except ApiIdInvalid:
-        await client.disconnect()
-        raise ValueError("Telegram does not know this API ID and API hash. Copy both again from https://my.telegram.org.")
-    except (PhoneNumberInvalid, BadRequest):
-        await client.disconnect()
-        raise ValueError("That phone number was rejected by Telegram. Check the country code and try again.")
-    except FloodWait as e:
-        await client.disconnect()
-        raise ValueError(f"Too many attempts. Try again in {e.value} seconds.")
+        with _plain_errors():
+            # Without a connection pyrogram tries forever
+            await asyncio.wait_for(client.connect(), CONNECT_SECONDS)
+            sent = await client.send_code(phone)
+    except Exception as e:
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        if isinstance(e, ApiIdInvalid):
+            raise ValueError("Telegram does not know this API ID and API hash. Copy both again from https://my.telegram.org.")
+        if isinstance(e, (PhoneNumberInvalid, BadRequest)):
+            raise ValueError("That phone number was rejected by Telegram. Check the country code and try again.")
+        raise
 
     login_id = secrets.token_hex(12)
     _PENDING[login_id] = {"client": client, "phone": phone, "hash": sent.phone_code_hash, "ts": time.time()}
@@ -167,7 +192,8 @@ async def submit_code(login_id: str, code: str) -> dict:
     client = entry["client"]
     code = (code or "").strip().replace(" ", "")
     try:
-        await client.sign_in(entry["phone"], entry["hash"], code)
+        with _plain_errors():
+            user = await client.sign_in(entry["phone"], entry["hash"], code)
     except SessionPasswordNeeded:
         return {"status": "password_needed"}
     except PhoneCodeInvalid:
@@ -179,6 +205,8 @@ async def submit_code(login_id: str, code: str) -> dict:
         except Exception:
             pass
         raise ValueError("The code has expired. Please request a new one.")
+    if not isinstance(user, User):
+        raise ValueError("There is no Telegram account with this number. Create it in the Telegram app first.")
     return await _finalize(login_id)
 
 
@@ -188,7 +216,8 @@ async def submit_password(login_id: str, password: str) -> dict:
         raise ValueError("Login session expired. Start again.")
     client = entry["client"]
     try:
-        await client.check_password((password or "").strip())
+        with _plain_errors():
+            await client.check_password((password or "").strip())
     except PasswordHashInvalid:
         raise ValueError("Incorrect two-step verification password.")
     return await _finalize(login_id)
@@ -210,6 +239,14 @@ async def _finalize(login_id: str) -> dict:
 
 
 async def get_session_status() -> dict:
+    client = botmod.multi_clients.get(0) if Telegram.LOGIN_MODE else None
+    if client:
+        try:
+            await asyncio.wait_for(client.invoke(raw.functions.updates.GetState()), LOG_OUT_SECONDS)
+        except (Unauthorized, AuthKeyDuplicated):  # ended in Telegram under Settings > Devices
+            await remove_session()
+        except Exception as e:  # offline does not mean logged out
+            LOGGER.info(f"[SESSION] login not checked: {e!r}")
     doc = await _read_stored()
     if not doc:
         return {"connected": False, "profile": None}

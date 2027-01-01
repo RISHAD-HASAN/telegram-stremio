@@ -405,6 +405,25 @@ def half_episode_position(name: str) -> Optional[dict]:
     return None
 
 
+# "Show.Name.(2020).S00E05.Episode.Title". A dash next to the marker is another naming style, and only tags in
+# front of it ("[Group][BD] S00E05", "(Group) S00E05") mean that the name has no show
+_TMDB_SPECIAL_RE = re.compile(
+    r"(?i)^(?!\W*(?:[\[({][^\])}]*[\])}][\s._]*)+S00E).*[^\s._-][\s._]+S00E\d{1,3}[\s._]+(?=[^\s._-])"
+)
+
+
+def tmdb_special_title(name: str) -> Optional[str]:
+    """Return the episode title of a special named "Show.S00E05.Episode.Title", or None."""
+    if not name:
+        return None
+    m = _TMDB_SPECIAL_RE.search(name)
+    if not m or half_episode_position(name) is not None:
+        return None
+    # Brackets first: extract_episode_title cuts at "(". A dot keeps a dotted name dotted
+    text = re.sub(r"\btt\d{7,10}\b", "", name[m.end():]).replace("(", ".").replace(")", ".")
+    return extract_episode_title("S00E00 " + text)
+
+
 def episode_titles_match(a: str, b: str) -> float:
     """Similarity (0..1) of two episode titles, ignoring case, punctuation and articles."""
     from rapidfuzz import fuzz

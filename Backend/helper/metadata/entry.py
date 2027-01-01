@@ -15,9 +15,11 @@ from Backend.helper.metadata.common import (
     format_tmdb_image,
     logo_from_imdb,
     split_default_id,
+    STRONG_MATCH,
+    title_similarity,
 )
 from Backend.helper.metadata.page_numbers import OWN_IMDB_PAGE
-from Backend.helper.metadata.parse import apply_combined_override
+from Backend.helper.metadata.parse import apply_combined_override, tmdb_special_title
 from Backend.helper.metadata.plan import (
     SKIP_COMBINED_NO_SEASON,
     SKIP_EXTRA,
@@ -32,6 +34,7 @@ from Backend.helper.metadata.resolvers import (
     resolve_titled_special,
     resolve_movie,
     resolve_series,
+    special_on_page,
 )
 from Backend.helper.settings_manager import SettingsManager
 from Backend.logger import LOGGER
@@ -295,6 +298,49 @@ async def _number_as_on_page(result: dict) -> dict:
     return result
 
 
+async def _special_as_on_page(result: dict, plan: dict) -> None:
+    """Give a special the number its title has on the IMDb page ("Show.S00E05.Title")."""
+    if (
+        result.get("media_type") != "tv" or result.get("season_number") != 0
+        or tmdb_special_title(plan["parse_target"]) is None
+    ):
+        return
+    imdb_id = result["imdb_id"]
+    looked_up = not imdb_id.startswith("tt")
+    if looked_up:
+        # Strict: a wrong id puts the file into another show
+        imdb_id = await cinemeta.safe_search(plan["title"], "tvSeries", plan["year"])
+        detail = await cinemeta.cached_detail(imdb_id, "tvSeries") if imdb_id else None
+        if not detail or title_similarity(plan["title"], detail.get("title") or "") < STRONG_MATCH:
+            return
+        year = (detail.get("releaseDetailed") or {}).get("year")
+        if plan["year"] and year and abs(int(year) - int(plan["year"])) > 1:
+            return
+    found = await special_on_page(plan["parse_target"], imdb_id, result.get("title") or plan["title"])
+    if found is None:
+        return
+    number, page_title = found
+    if number != result.get("episode_number"):
+        ep = await cinemeta.cached_season(imdb_id, 0, number) or {}
+        LOGGER.info(
+            f"[SPECIAL] '{plan['title']}' S00E{result.get('episode_number') or 0:02d} -> S00E{number:02d} '{page_title}'"
+        )
+        # The old texts and absolute number belong to another special
+        result.update(
+            episode_number=number,
+            episode_overview=ep.get("plot") or "",
+            episode_backdrop=ep.get("image") or "",
+            episode_released=ep.get("released") or "",
+            absolute_episode=None,
+        )
+    result["episode_title"] = page_title
+    if looked_up:
+        # An address made from the local id leads nowhere. A logo of the provider stays
+        if (result.get("logo") or "") == logo_from_imdb(result["imdb_id"]):
+            result["logo"] = logo_from_imdb(imdb_id)
+        result["imdb_id"] = imdb_id
+
+
 async def _resolve_plan(
     plan, filename, channel, msg_id, default_id, anime_channel, encoded_string=None,
 ) -> dict | None:
@@ -427,6 +473,7 @@ async def _resolve_plan(
                 result["logo"] = result.get("logo") or logo_from_imdb(result["imdb_id"])
             if not combined:
                 try:
+                    await _special_as_on_page(result, plan)
                     result = await _number_as_on_page(result)
                 except Exception as e:
                     LOGGER.warning(f"Could not compare the number of {filename} with its IMDb page: {e}")

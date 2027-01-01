@@ -2,6 +2,7 @@ import asyncio
 import random
 import re
 import secrets
+import statistics
 import sys
 import time
 from collections import deque
@@ -110,6 +111,9 @@ class ByteStreamer:
         self._file_id_cache = BoundedDict(2000)
         self._session_lock = asyncio.Lock()
         self._opening: dict = {}  # DC -> task that opens its session late
+        # Of the streamer, not of a stream: a player opens a new stream for every jump
+        self._answered: dict[int, tuple[float, float]] = {}  # DC -> (time of the last full piece, seconds it took)
+        self._silent: dict[int, float] = {}  # DC -> time from which the silent connection may be tried again
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
         self._tasks = [
@@ -350,37 +354,101 @@ class ByteStreamer:
                 )
             return seq_idx, await download_chunk(seq_idx, off, cache_key)
 
+        async def ask(connection: tuple, off: int, expected: int, cache_key: tuple | None) -> bytes:
+            _, c_session, c_loc_box, c_streamer = connection
+            started = time.monotonic()
+            location = c_loc_box[0]
+            r = await asyncio.wait_for(
+                c_session.send(
+                    raw.functions.upload.GetFile(
+                        location=location, offset=off, limit=chunk_size
+                    ),
+                    timeout=ANSWER_SECONDS,
+                ),
+                timeout=ANSWER_SECONDS,
+            )
+            chunk_bytes = getattr(r, "bytes", None) if r else None
+            actual = len(chunk_bytes) if chunk_bytes is not None else 0
+
+            if chunk_bytes is None or actual != expected:
+                LOGGER.warning(
+                    "Unexpected Telegram chunk length at offset %s: expected %s, received %s",
+                    off, expected, actual,
+                )
+                raise OSError("Unexpected Telegram chunk length")
+
+            if cache_key is not None and location.id == file_id.media_id:
+                _RECENT_CHUNKS[cache_key] = (time.monotonic() + _RECENT_CHUNK_TTL, chunk_bytes)
+
+            now = time.monotonic()
+            c_streamer._answered[file_id.dc_id] = (now, now - started)
+            c_streamer._silent.pop(file_id.dc_id, None)
+            return chunk_bytes
+
+        extra_taken = False  # only one piece of a stream at a time has more than its first request
+
+        async def ask_until_answered(first: tuple, off: int, expected: int, cache_key: tuple | None) -> bytes:
+            nonlocal extra_taken
+            dc = file_id.dc_id
+            connections, tasks, asked_at = [], [], []
+            mine = False
+
+            def start(connection):
+                if dc in connection[3]._silent:  # one piece per ANSWER_SECONDS tries it, not all at once
+                    connection[3]._silent[dc] = time.monotonic() + ANSWER_SECONDS
+                connections.append(connection)
+                asked_at.append(time.monotonic())
+                tasks.append(asyncio.create_task(ask(connection, off, expected, cache_key)))
+
+            try:
+                start(first)
+                while True:
+                    await asyncio.wait(
+                        [t for t in tasks if not t.done()],
+                        timeout=ANSWER_SECONDS / 60, return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for n, task in enumerate(tasks):
+                        if task.done() and not task.cancelled() and task.exception() is None:
+                            if n:
+                                for connection, other, since in zip(connections, tasks, asked_at):
+                                    c_idx, _, _, c_streamer = connection
+                                    if not other.done() and c_streamer._answered.get(dc, (0, 0))[0] <= since:
+                                        c_streamer._silent[dc] = time.monotonic() + ANSWER_SECONDS
+                                        client_failures[c_idx] = client_failures.get(c_idx, 0) + 1
+                            return task.result()
+                    if all(t.done() for t in tasks):
+                        return tasks[0].result()  # raises what the first connection raised
+
+                    # A silent connection holds up every later piece, so a late piece is asked from another one too.
+                    # Late is measured against the others: a line that is slow as a whole must not get extra requests.
+                    since = asked_at[-1]
+                    others = [c for c in session_pool if c not in connections]
+                    seconds = [a[1] for c in others if (a := c[3]._answered.get(dc)) and a[0] > since]
+                    limit = max(ANSWER_SECONDS / 12, 3 * statistics.median(seconds)) if seconds else ANSWER_SECONDS / 4
+                    if time.monotonic() - since < limit or len(tasks) >= 3 or (extra_taken and not mine):
+                        continue
+                    spare = [c for c in others if dc not in c[3]._silent]
+                    if spare:
+                        mine = extra_taken = True
+                        start(max(spare, key=lambda c: c[3]._answered.get(dc, (0, 0))[0]))
+            finally:
+                if mine:
+                    extra_taken = False
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
         async def download_chunk(seq_idx: int, off: int, cache_key: tuple | None, shared: bool = False) -> bytes | None:
             tries = 0
             flood_tries = 0
             expected = min(chunk_size, file_id.file_size - off)
             while tries < 3 and flood_tries < 5 and (shared or not stop_event.is_set()):
-                c_idx, c_session, c_loc_box, c_streamer = session_pool[(seq_idx + tries) % len(session_pool)]
+                now = time.monotonic()
+                usable = [c for c in session_pool if c[3]._silent.get(file_id.dc_id, 0) <= now] or session_pool
+                connection = usable[(seq_idx + tries) % len(usable)]
+                c_idx, _, c_loc_box, c_streamer = connection
                 try:
-                    location = c_loc_box[0]
-                    r = await asyncio.wait_for(
-                        c_session.send(
-                            raw.functions.upload.GetFile(
-                                location=location, offset=off, limit=chunk_size
-                            ),
-                            timeout=ANSWER_SECONDS,
-                        ),
-                        timeout=ANSWER_SECONDS,
-                    )
-                    chunk_bytes = getattr(r, "bytes", None) if r else None
-                    actual = len(chunk_bytes) if chunk_bytes is not None else 0
-
-                    if chunk_bytes is None or actual != expected:
-                        LOGGER.warning(
-                            "Unexpected Telegram chunk length at offset %s: expected %s, received %s",
-                            off, expected, actual,
-                        )
-                        raise OSError("Unexpected Telegram chunk length")
-
-                    if cache_key is not None and location.id == file_id.media_id:
-                        _RECENT_CHUNKS[cache_key] = (time.monotonic() + _RECENT_CHUNK_TTL, chunk_bytes)
-
-                    return chunk_bytes
+                    return await ask_until_answered(connection, off, expected, cache_key)
 
                 except asyncio.TimeoutError:
                     tries += 1

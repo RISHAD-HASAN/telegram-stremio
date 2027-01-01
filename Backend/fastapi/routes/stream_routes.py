@@ -23,7 +23,7 @@ from Backend.helper.personal import resolve_token, token_matches
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.edl import jumps, keyframe_before, open_edl, playing, skipped
+from Backend.helper.edl import damaged, jumps, keyframe_before, open_edl, playing, skipped
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -445,6 +445,16 @@ async def keyframe_handler(token: str, id: str, at: int, token_data: dict = Depe
     except Exception as e:  # e.g. MP4
         LOGGER.info(f"[EDL] no keyframe found: {e!r}")
         return {"at": at}
+
+
+# The app asks this when it opens a video
+@router.get("/damaged/{token}/{id}")
+async def damaged_handler(token: str, id: str, token_data: dict = Depends(resolve_token)):
+    try:
+        return {"damaged": await damaged(id)}
+    except Exception as e:
+        LOGGER.info(f"[EDL] damage not checked: {e!r}")
+        return {"damaged": False}
 
 
 # The bytes of an MKV file with the elements at `places` (offset, length) made empty ones of the same length. Players

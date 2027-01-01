@@ -92,10 +92,10 @@ async def search_title(query: str, type: str) -> Optional[Dict[str, Any]]:
     return results[0] if results else None
 
 
-async def search_title_multi(query: str, type: str, limit: int = 8) -> List[Dict[str, Any]]:
+async def search_title_multi(query: str, type: str, limit: int = 8, catalog: str = "imdb") -> List[Dict[str, Any]]:
     cleaned = _clean_search_query(query)
     normalized = ".".join(cleaned.strip().lower().split())
-    url = f"{BASE_URL}/catalog/{_cinemeta_type(type)}/imdb/search={normalized}.json"
+    url = f"{BASE_URL}/catalog/{_cinemeta_type(type)}/{catalog}/search={normalized}.json"
     data = await _fetch_json(url)
     metas = (data or {}).get("metas") or []
     results: List[Dict[str, Any]] = []
@@ -188,34 +188,38 @@ async def safe_search(title: str, type_: str, year: Optional[int] = None) -> str
         best_title = ""
         year_reliable = not is_tv
 
-        for query in query_variants:
-            try:
-                results = await search_title_multi(query=query, type=type_, limit=8)
-                for r in results:
-                    # Cinemeta search rows are thin; score the title plus any
-                    # alias-like fields it does provide.
-                    aliases = []
-                    for key in ("aka", "aliases", "alternateNames", "name"):
-                        val = r.get(key)
-                        if not val or key == "name":
-                            continue
-                        if isinstance(val, list):
-                            aliases.extend(val)
-                        else:
-                            aliases.append(val)
-                    score = score_candidate_aliases(
-                        title, year, r.get("title", "") or r.get("name", ""),
-                        year_from_str(r.get("year", "")),
-                        aliases=aliases,
-                        year_reliable=year_reliable, year_lower_bound=is_tv,
-                    )
-                    if score > best_score:
-                        best_score, best_id, best_title = score, r.get("id"), r.get("title", "")
-                    if not is_tv and best_score >= STRONG_MATCH:
-                        break
-            except Exception as e:
-                LOGGER.warning(f"Cinemeta search variant '{query}' [{type_}] failed: {e}")
-            if not is_tv and best_score >= STRONG_MATCH:
+        # "imdb" can hold only an outdated entry for a new film, so "top" is asked too.
+        for catalog in ("imdb", "top"):
+            for query in query_variants:
+                try:
+                    results = await search_title_multi(query=query, type=type_, limit=8, catalog=catalog)
+                    for r in results:
+                        # Cinemeta search rows are thin; score the title plus any
+                        # alias-like fields it does provide.
+                        aliases = []
+                        for key in ("aka", "aliases", "alternateNames", "name"):
+                            val = r.get(key)
+                            if not val or key == "name":
+                                continue
+                            if isinstance(val, list):
+                                aliases.extend(val)
+                            else:
+                                aliases.append(val)
+                        score = score_candidate_aliases(
+                            title, year, r.get("title", "") or r.get("name", ""),
+                            year_from_str(r.get("year", "")),
+                            aliases=aliases,
+                            year_reliable=year_reliable, year_lower_bound=is_tv,
+                        )
+                        if score > best_score:
+                            best_score, best_id, best_title = score, r.get("id"), r.get("title", "")
+                        if not is_tv and best_score >= STRONG_MATCH:
+                            break
+                except Exception as e:
+                    LOGGER.warning(f"Cinemeta search variant '{query}' [{type_}] failed: {e}")
+                if not is_tv and best_score >= STRONG_MATCH:
+                    break
+            if best_score >= CINEMETA_THRESHOLD:
                 break
 
         if best_score >= CINEMETA_THRESHOLD and best_id:

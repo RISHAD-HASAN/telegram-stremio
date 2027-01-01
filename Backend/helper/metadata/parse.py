@@ -545,10 +545,6 @@ _YEAR_TITLE_RE = re.compile(
 _TITLE_EPISODE_TAIL_RE = re.compile(
     r"(?i)(?<=\w)[\s._-]+(?:S\d{1,2}|(?:temporada|temp|cap[íi]tulo|cap|episodio)[\s._-]*\d{1,3})\b.*$"
 )
-_LANGUAGE_WORDS = (
-    "hindi|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|gujarati|urdu|english|japanese|korean|"
-    "chinese|french|spanish|german|italian|russian|portuguese|arabic|turkish|dubbed|dual|multi|audio"
-)
 
 
 def _title_with_hyphen(name: str, title: Optional[str]) -> Optional[str]:
@@ -777,11 +773,9 @@ def parse_media_name(name: str) -> dict:
                 if _ep_int is not None and _ep_int > 0:
                     parsed["episode"] = _ep_int
 
-    # PTN knows no years from 2020 on and leaves them in the title ("Suzume 2022")
+    # PTN knows no years from 2020 on and leaves them, with the tags behind them, in the title ("Suzume 2022 4K")
     if parsed["title"] and parsed["year"]:
-        parsed["title"] = re.sub(
-            rf"(?i)(?<=\w)\W+{parsed['year']}(?:\W+(?:{_LANGUAGE_WORDS}))*$", "", parsed["title"]
-        )
+        parsed["title"] = re.sub(rf"(?<=\w)\W+{parsed['year']}(?!\w).*$", "", parsed["title"])
     if parsed["title"] and parsed["season"] is not None:
         parsed["title"] = _TITLE_EPISODE_TAIL_RE.sub("", parsed["title"])
 

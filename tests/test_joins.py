@@ -13,6 +13,7 @@ from Backend.helper.file_db import open_file_db
 
 PARTS = [{"chat_id": 1, "msg_id": 5}, {"chat_id": 1, "msg_id": 6}]
 MKV = b"\x1a\x45\xdf\xa3"
+REAL_READ_AHEAD = edl._read_ahead  # the fixtures replace it
 
 
 def element(name, data):
@@ -45,6 +46,7 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(edl, "SEARCH_DELAY", 0)
     monkeypatch.setattr(edl, "read_head", lambda url: mkv(b"same fonts"))
     monkeypatch.setattr(edl, "_read", lambda *spot: None)
+    monkeypatch.setattr(edl, "_read_ahead", lambda *spot: None)
     monkeypatch.setattr(edl, "find_seams", lambda urls: [(90.0, 0.5, 100.0)])
     return stream_id
 
@@ -357,7 +359,7 @@ def test_fonts_behind_a_long_list_of_tracks_are_found(monkeypatch, at, found):
 
 def test_a_film_that_was_prepared_is_trimmed_at_the_first_play(library, monkeypatch):
     read = []
-    monkeypatch.setattr(edl, "_read", lambda url, start, length: read.append((start, length)))
+    monkeypatch.setattr(edl, "_read_ahead", lambda url, start, length: read.append((start, length)))
 
     async def run():
         edl.prepare(library)
@@ -373,8 +375,9 @@ def test_a_film_that_was_prepared_is_trimmed_at_the_first_play(library, monkeypa
 
 
 def test_a_single_file_is_prepared_and_errors_are_harmless(library, monkeypatch):
-    read = []
+    read, ahead = [], []
     monkeypatch.setattr(edl, "_read", lambda url, start, length: read.append(start))
+    monkeypatch.setattr(edl, "_read_ahead", lambda url, start, length: ahead.append(start))
 
     async def run():
         single = await encode_string(PARTS[0])
@@ -385,4 +388,350 @@ def test_a_single_file_is_prepared_and_errors_are_harmless(library, monkeypatch)
         await asyncio.gather(*edl._warming)
 
     asyncio.run(run())
-    assert len(read) == 4  # the start, the index, the first pictures, the fonts
+    assert len(read) == 3 and ahead == [0]  # the start, the index, the first pictures; the fonts
+
+
+# --- preparing: the resume place, and when reading ahead stops ---
+
+MIB = 1 << 20
+
+
+@pytest.fixture
+def reads(library, monkeypatch):
+    """What a preparation reads: ("short" or "long", id of the file, start, length)."""
+    seen = []
+    monkeypatch.setattr(edl, "_ahead", set())
+    monkeypatch.setattr(edl, "_skipped", {})
+    monkeypatch.setattr(edl, "_read_ahead", lambda url, start, length: seen.append(("long", url.split("/")[-2], start, length)))
+    return seen
+
+
+def serve(monkeypatch, reads, data):
+    def read(url, start, length):
+        reads.append(("short", url.split("/")[-2], start, length))
+        return data[start:start + length]
+
+    monkeypatch.setattr(edl, "_read", read)
+    monkeypatch.setattr(edl, "read_head", lambda url: data)
+
+
+def prepared(stream_id, *at):
+    async def run():
+        edl.prepare(stream_id, *at)
+        await asyncio.gather(*edl._warming)
+        await asyncio.gather(*edl._searches.values())
+        await asyncio.gather(*edl._warming)
+
+    asyncio.run(run())
+
+
+def single(part=0):
+    return asyncio.run(encode_string(PARTS[part]))
+
+
+def film(*times):
+    return movie([(t, [frame(1, 0, b"picture")]) for t in times], 60_000)
+
+
+def clusters_of(data):
+    return [cluster for _, cluster, _, kind in edl._index("dl/x/video.mkv", data) if kind == edl.VIDEO]
+
+
+def long_reads(reads):
+    return [read[1:] for read in reads if read[0] == "long"]
+
+
+@pytest.mark.parametrize("at, before, last", [
+    (20_000, 1, 2),
+    (25_000, 1, 2),
+    (600_000, 4, 5),  # behind the end: the last keyframe counts
+    (1, 0, 0),  # only one keyframe up to there
+])
+def test_the_resume_place_is_read_from_the_second_last_keyframe(reads, monkeypatch, at, before, last):
+    data = film(0, 10_000, 20_000, 30_000, 40_000, 50_000)
+    serve(monkeypatch, reads, data)
+    clusters, title = clusters_of(data), single()
+    prepared(title, at)
+    assert long_reads(reads) == [(title, clusters[before], clusters[last] - clusters[before] + 8 * MIB)]
+    assert edl._skipped == {} and edl.skipped(title) == []
+
+
+@pytest.mark.parametrize("before, last, start, length", [
+    (100 * MIB, 103 * MIB, 100 * MIB, 11 * MIB),
+    (100 * MIB, 108 * MIB, 100 * MIB, 16 * MIB),
+    (100 * MIB, 150 * MIB, 142 * MIB, 16 * MIB),  # never more than 16 MiB
+])
+def test_the_resume_place_is_at_most_16_mib(reads, monkeypatch, before, last, start, length):
+    index = [(0.0, 1000, 0, edl.VIDEO), (10.0, before, 0, edl.VIDEO), (15.0, 5, 0, edl.AUDIO),
+             (20.0, last, 0, edl.VIDEO), (20.0, 7, 0, 17), (30.0, 200 * MIB, 0, edl.VIDEO)]
+    monkeypatch.setattr(edl, "_index", lambda url, head: index)
+    prepared(single(), 25_000)
+    assert [read[1:] for read in long_reads(reads) if read[1]] == [(start, length)]
+
+
+@pytest.mark.parametrize("at", [(), (None,), (0,), (-5000,)])
+def test_without_a_position_the_reads_are_as_before(reads, monkeypatch, at):
+    data = mkv(b"same fonts")
+    serve(monkeypatch, reads, data)
+    title, layout = single(), edl.read_layout(data)
+    prepared(title, *at)
+    assert sorted(read for read in reads if read[0] == "short") == sorted(
+        ("short", title, *spot) for spot in [(0, 512 * 1024), (layout["cues"], 4 * MIB), (sum(layout["fonts"]), 512 * 1024)])
+    assert long_reads(reads) == [(title, 0, sum(layout["fonts"]))]
+
+
+def test_a_file_without_an_index_still_gets_its_fonts(reads, monkeypatch):
+    lines = []
+
+    def no_index(url, head):
+        raise KeyError("mp4")
+
+    monkeypatch.setattr(edl, "_index", no_index)
+    monkeypatch.setattr(edl.LOGGER, "info", lines.append)
+    title = single()
+    prepared(title, 20_000)
+    assert long_reads(reads) == [(title, 0, sum(fonts_of(mkv(b"same fonts"))))]
+    assert len(lines) == 1 and "http" not in lines[0]
+
+
+@pytest.mark.parametrize("at, part, before, last", [(24_000, 0, 1, 2), (50_000, 1, 1, 2)])
+def test_a_split_film_is_read_in_the_part_that_has_the_position(library, reads, monkeypatch, at, part, before, last):
+    data = film(0, 10_000, 20_000, 25_000)
+    serve(monkeypatch, reads, data)
+    clusters, title = clusters_of(data), single(part)
+    asyncio.run(edl._store().insert_one({"_id": library, "seams": [[28.0, 0.0, 30.0]], "all_fonts": True, "ends": True,
+                                         "layouts": [edl.read_layout(data)] * 2}))
+    # position 50 s is 22 s into the second part, which begins at 28 s
+    prepared(library, at)
+    assert long_reads(reads) == [(title, clusters[before], clusters[last] - clusters[before] + 8 * MIB)]
+    assert edl._ahead == {library, single(0), single(1)} and edl._skipped == {}
+
+
+@pytest.mark.parametrize("head", [None, b"piece"])  # joins not known yet; byte-split pieces
+def test_no_resume_place_while_the_part_is_not_known(library, reads, monkeypatch, head):
+    if head:
+        monkeypatch.setattr(edl, "read_head", lambda url: head)
+    monkeypatch.setattr(edl, "_index", lambda url, data: pytest.fail("no place to look for"))
+    monkeypatch.setattr(edl, "find_seams", lambda urls: [(90.0, 0.5, 100.0)])
+    prepared(library, 20_000)
+    assert [read for read in long_reads(reads) if read[1]] == []
+
+
+class Download:
+    """Stands in for the connection to /dl: 4 pieces, and `during` runs after the first one."""
+
+    def __init__(self, during=lambda: None):
+        self.during, self.sizes, self.range, self.closed = during, [], None, False
+
+    def __call__(self, request, timeout):
+        self.range = request.get_header("Range")
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed = True
+
+    def read(self, size=-1):
+        if len(self.sizes) == 4:
+            return b""
+        self.sizes.append(size)
+        if len(self.sizes) == 1:
+            self.during()
+        return b"x"
+
+
+@pytest.mark.parametrize("watched, pieces", [("other", 1), ("first", 4), ("second", 4)])
+def test_only_another_video_stops_reading_ahead(monkeypatch, watched, pieces):
+    monkeypatch.setattr(edl, "_ahead", {"first", "second"})
+    download = Download(lambda: edl.playing(watched))
+    monkeypatch.setattr(edl, "_open_own", download)
+    edl._read_ahead("http://127.0.0.1/dl/t/first/video.mkv", 100, 4 * MIB)
+    assert download.sizes == [MIB] * pieces and download.closed
+    assert download.range == f"bytes=100-{100 + 4 * MIB - 1}"
+
+
+@pytest.mark.parametrize("next_title, pieces", [(1, 1), (0, 4)])
+def test_a_newer_preparation_ends_the_long_reads_of_another_title(library, monkeypatch, next_title, pieces):
+    import threading
+
+    monkeypatch.setattr(edl, "_ahead", set())
+    titles, started, go = [single(0), single(1)], threading.Event(), threading.Event()
+    download = Download(lambda: (started.set(), go.wait(10)))
+    monkeypatch.setattr(edl, "_open_own", download)
+    real = REAL_READ_AHEAD
+
+    def read_ahead(url, start, length):
+        if not started.is_set():  # the first long read is the one under test
+            real(url, start, length)
+
+    monkeypatch.setattr(edl, "_read_ahead", read_ahead)
+
+    async def run():
+        edl.prepare(titles[0])
+        assert await asyncio.to_thread(started.wait, 10)
+        edl.prepare(titles[next_title])
+        for _ in range(500):
+            if titles[next_title] in edl._ahead and len(edl._warming) == 1:
+                break
+            await asyncio.sleep(0.01)
+        go.set()
+        await asyncio.gather(*edl._warming)
+
+    asyncio.run(run())
+    assert len(download.sizes) == pieces and edl._ahead == {titles[next_title]}
+
+
+OTHER_PARTS = [{"chat_id": 1, "msg_id": 7}, {"chat_id": 1, "msg_id": 8}]
+
+
+def ids_of(parts):
+    """The link of the group, then the links of its parts."""
+    return [asyncio.run(encode_string(ids)) for ids in ({"parts": parts}, *parts)]
+
+
+@pytest.mark.parametrize("link", [0, 1, 2], ids=["group", "first part", "second part"])
+def test_a_prepared_split_film_keeps_reading_ahead_when_it_is_played(library, reads, monkeypatch, link):
+    prepared(library)
+    client, _ = title_server(monkeypatch)
+    monkeypatch.setattr(stream_routes, "playing", edl.playing)  # the real one, behind the real route
+    url = f"/dl/t/{ids_of(PARTS)[link]}/video.mkv"
+    assert client.get(url, headers={"User-Agent": "libmpv"}).status_code == 200
+    assert edl._ahead == set(ids_of(PARTS))
+    download = Download()
+    monkeypatch.setattr(edl, "_open_own", download)
+    REAL_READ_AHEAD(f"http://127.0.0.1/dl/t/{single()}/video.mkv", 0, 4 * MIB)
+    assert download.sizes == [MIB] * 4
+
+
+def test_playing_the_group_during_a_long_read_does_not_stop_it(library, reads, monkeypatch):
+    prepared(library)
+    download = Download(lambda: edl.playing(library))
+    monkeypatch.setattr(edl, "_open_own", download)
+    REAL_READ_AHEAD(f"http://127.0.0.1/dl/t/{single()}/video.mkv", 0, 4 * MIB)
+    assert download.sizes == [MIB] * 4 and download.closed
+
+
+def test_another_video_takes_the_place_of_a_prepared_split_film(library, reads):
+    prepared(library)
+    assert edl._ahead == set(ids_of(PARTS))
+    prepared(ids_of(OTHER_PARTS)[0])
+    assert edl._ahead == set(ids_of(OTHER_PARTS))
+    edl.playing(library)
+    assert edl._ahead == set()
+
+
+def test_a_prepared_single_file_is_the_only_one_read_ahead(library, reads):
+    prepared(library)
+    prepared(single())
+    assert edl._ahead == {single()}
+
+
+def test_no_connection_is_opened_for_a_read_that_is_not_wanted(monkeypatch):
+    monkeypatch.setattr(edl, "_ahead", {"new"})
+    monkeypatch.setattr(edl, "_open_own", lambda *_, **__: pytest.fail("opened a connection"))
+    assert REAL_READ_AHEAD("http://127.0.0.1/dl/t/old/video.mkv", 0, 4 * MIB) is None
+
+
+def test_another_video_played_before_the_long_read_means_no_connection(library, reads, monkeypatch):
+    opened = []
+
+    async def warm(urls, layouts):
+        edl.playing("other")  # while the start is still being read
+
+    monkeypatch.setattr(edl, "_warm", warm)
+    monkeypatch.setattr(edl, "_read_ahead", REAL_READ_AHEAD)
+    monkeypatch.setattr(edl, "_open_own", lambda *_, **__: opened.append(1) or Download())
+    prepared(single())
+    assert opened == []
+
+
+def title_server(monkeypatch, found=True, allowed=True):
+    """The app's two routes over HTTP; returns (client, what `prepare` and `playing` were called with)."""
+    from fastapi import FastAPI
+    from fastapi.responses import Response
+    from fastapi.testclient import TestClient
+
+    from Backend.fastapi.routes import stremio_routes
+
+    calls = {"prepare": [], "playing": []}
+
+    async def details(**_):
+        return {"telegram": [{"id": "abc", "name": "Big.Buck.Bunny.2008.1080p.mkv", "quality": "1080p", "size": "4 GB"}]} if found else None
+
+    async def title_allowed(**_):
+        return allowed
+
+    async def number(*wanted):
+        return wanted
+
+    async def nothing(*_, **__):
+        pass
+
+    async def stream(**_):
+        return Response()
+
+    monkeypatch.setattr(stremio_routes, "db", SimpleNamespace(get_media_details=details))
+    monkeypatch.setattr(stremio_routes, "_title_allowed", title_allowed)
+    monkeypatch.setattr(stremio_routes, "_file_number", number)
+    monkeypatch.setattr(stremio_routes, "record_client", nothing)
+    monkeypatch.setattr(stremio_routes, "prepare", lambda *args: calls["prepare"].append(args))
+    monkeypatch.setattr(stream_routes, "record_stream_start", nothing)
+    monkeypatch.setattr(stream_routes, "media_streamer", stream)
+    monkeypatch.setattr(stream_routes, "virtual_media_streamer", stream)
+    monkeypatch.setattr(stream_routes, "playing", calls["playing"].append)
+    app = FastAPI()
+    app.include_router(stremio_routes.router)
+    app.include_router(stream_routes.router)
+    app.dependency_overrides[stremio_routes.resolve_token] = lambda: {}
+    app.dependency_overrides[stream_routes.resolve_token] = lambda: {}
+    return TestClient(app), calls
+
+
+def test_the_stream_list_passes_the_position_on(monkeypatch):
+    client, calls = title_server(monkeypatch)
+    plain = client.get("/stremio/t/stream/movie/tt1254207.json")
+    resumed = client.get("/stremio/t/stream/movie/tt1254207.json?at=1200000")
+    assert plain.status_code == resumed.status_code == 200 and plain.json() == resumed.json() and plain.json()["streams"]
+    assert calls["prepare"] == [("abc", None), ("abc", 1200000)]
+    assert client.get("/stremio/t/stream/movie/tt1254207.json?at=soon").status_code == 422
+    assert len(calls["prepare"]) == 2
+
+
+@pytest.mark.parametrize("found, allowed", [(False, True), (True, False)])
+def test_a_title_without_streams_is_not_prepared(monkeypatch, found, allowed):
+    client, calls = title_server(monkeypatch, found, allowed)
+    assert client.get("/stremio/t/stream/movie/tt1254207.json?at=5000").json() == {"streams": []}
+    assert calls["prepare"] == []
+
+
+def test_a_refused_id_is_not_prepared(monkeypatch):
+    client, calls = title_server(monkeypatch)  # the title is there and allowed: only the id is wrong
+    assert client.get("/stremio/t/stream/anime/kitsu:nonsense.json?at=5000").status_code == 400
+    assert calls["prepare"] == []
+
+
+@pytest.mark.parametrize("ids", [PARTS[0], {"parts": PARTS}])
+def test_only_a_player_counts_as_playing(monkeypatch, ids):
+    client, calls = title_server(monkeypatch)
+    stream_id = asyncio.run(encode_string(ids))
+    url = f"/dl/t/{stream_id}/video.mkv"
+    assert client.head(url).status_code == 200
+    assert client.get(url, headers={"User-Agent": "Python-urllib/3.12"}).status_code == 200
+    assert calls["playing"] == []
+    assert client.get(url, headers={"User-Agent": "libmpv"}).status_code == 200
+    assert calls["playing"] == [stream_id]
+    assert client.get(url, headers={"User-Agent": "Lavf/61.7.100"}).status_code == 200  # a player built on FFmpeg
+    assert calls["playing"] == [stream_id] * 2
+
+
+def test_the_ffprobe_search_of_the_server_does_not_count_as_playing(monkeypatch):
+    commands = []
+    monkeypatch.setattr(edl.subprocess, "run", lambda cmd, **_: commands.append(cmd) or SimpleNamespace(stdout=b"{}"))
+    edl._probe("http://127.0.0.1/dl/t/first/video.mkv", "-show_entries", "format=duration")
+    [cmd] = commands
+    agent = cmd[cmd.index("-user_agent") + 1] if "-user_agent" in cmd else "Lavf/61.7.100"  # what ffprobe sends by itself
+    client, calls = title_server(monkeypatch)
+    client.get(f"/dl/t/{single()}/video.mkv", headers={"User-Agent": agent})
+    assert calls["playing"] == []

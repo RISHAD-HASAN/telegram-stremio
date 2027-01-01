@@ -40,6 +40,7 @@ _RECENT_CHUNK_TTL = 300
 _SPLIT_TYPES = BoundedDict(128)
 _CONTAINER_PROBE_BYTES = 4096
 _CONTAINER_PROBE_TIMEOUT = 1.0
+_joining: set = set()  # keeps late joins alive until they are done
 
 
 @dataclass
@@ -108,6 +109,7 @@ class ByteStreamer:
         self.client_index = client_index
         self._file_id_cache = BoundedDict(2000)
         self._session_lock = asyncio.Lock()
+        self._opening: dict = {}  # DC -> task that opens its session late
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
         self._tasks = [
@@ -118,7 +120,7 @@ class ByteStreamer:
 
     # Only the background tasks end; running streams keep working
     def close(self) -> None:
-        for task in self._tasks:
+        for task in (*self._tasks, *self._opening.values()):
             task.cancel()
 
     # A started and authorised media session for a DC, or an error
@@ -309,16 +311,24 @@ class ByteStreamer:
 
         session_pool = [(client_index, media_session, location_box, self)]
 
+        async def join_pool(ec_idx, ec_streamer, ec_file_id):
+            try:
+                if _media_identity(ec_file_id) != media_identity:
+                    return
+                ec_session = ec_streamer.client.media_sessions.get(ec_file_id.dc_id) or await ec_streamer._late_session(ec_file_id)
+                ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
+                session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
+            except Exception as e:
+                LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+
         if extra_clients:
             for ec_idx, ec_streamer, ec_file_id in extra_clients:
-                try:
-                    if _media_identity(ec_file_id) != media_identity:
-                        continue
-                    ec_session = await ec_streamer._get_media_session(ec_file_id)
-                    ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
-                    session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
-                except Exception as e:
-                    LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+                if ec_file_id.dc_id in ec_streamer.client.media_sessions:
+                    await join_pool(ec_idx, ec_streamer, ec_file_id)
+                else:  # opening a session takes seconds; the first byte must not wait for it
+                    task = asyncio.create_task(join_pool(ec_idx, ec_streamer, ec_file_id))
+                    _joining.add(task)
+                    task.add_done_callback(_joining.discard)
 
         cache_identity = None
         if rewind_scope and chat_id is not None and message_id is not None and chunk_size in (self.CHUNK_SIZE, 512 * 1024):
@@ -616,6 +626,14 @@ class ByteStreamer:
 
             self.client.media_sessions[dc] = session
             return session
+
+    # One late opening per DC: every stream that waits shares it, and close() ends it
+    async def _late_session(self, file_id: FileId) -> Session:
+        dc = file_id.dc_id
+        if dc not in self._opening:
+            self._opening[dc] = task = asyncio.create_task(self._get_media_session(file_id))
+            task.add_done_callback(lambda _: self._opening.pop(dc, None))
+        return await asyncio.shield(self._opening[dc])
 
     @staticmethod
     async def _get_location(file_id: FileId) -> Union[

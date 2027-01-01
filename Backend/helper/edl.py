@@ -27,6 +27,7 @@ _searches: dict = {}  # stream id: the running search for its joins
 _warming: set = set()
 _skipped: dict = {}  # id of a file: (places a resuming player gets empty, until when)
 _untrimmed: dict = {}  # stream id: whether it was last opened without its joins
+_ahead: set = set()  # ids of the files that may be read far ahead
 
 
 # Names of MKV elements
@@ -45,6 +46,22 @@ _open_own = build_opener(ProxyHandler({})).open  # this server itself, never thr
 def _read(url: str, start: int, length: int) -> bytes:
     with _open_own(Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"}), timeout=60) as r:
         return r.read()
+
+
+# Only for the server to keep it in memory; closing the connection ends the download
+def _read_ahead(url: str, start: int, length: int) -> None:
+    file_id = url.split("/")[-2]
+    if file_id not in _ahead:
+        return
+    with _open_own(Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"}), timeout=60) as r:
+        while file_id in _ahead and r.read(1 << 20):
+            pass
+
+
+# A video that is played gets the connection to itself
+def playing(file_id: str) -> None:
+    if file_id not in _ahead:
+        _ahead.clear()
 
 
 # The start of a part, with everything an MKV file has before its first picture except long fonts
@@ -122,7 +139,9 @@ async def _warm(urls: list, layouts: list) -> None:
 
 
 def _probe(url: str, *args: str) -> dict:
-    cmd = [FFPROBE or "ffprobe", "-v", "error", "-of", "json", "-show_data_hash", "md5", *args, url]
+    # stream_handler knows the server's own reads by this name, so they do not count as playing
+    cmd = [FFPROBE or "ffprobe", "-v", "error", "-of", "json", "-show_data_hash", "md5",
+           "-user_agent", "Python-urllib", *args, url]
     return json.loads(subprocess.run(cmd, capture_output=True, check=True, timeout=180).stdout)
 
 
@@ -330,22 +349,37 @@ def _keep(work) -> None:
 
 
 # Reads the start of a file while the user still looks at the list of streams, so that it opens faster
-async def _prepare(stream_id: str) -> None:
+async def _prepare(stream_id: str, at: int | None) -> None:
     try:
         urls = await _own_urls(stream_id)
+        ids = {stream_id, *(url.split("/")[-2] for url in urls)}
+        _ahead.update(ids)
+        _ahead.intersection_update(ids)  # never empty in between: a running read of the same film would stop
         if len(urls) > 1:
             layouts = (await _open(stream_id))[1]
         else:
             layouts = [await asyncio.to_thread(_layout, urls[0], await asyncio.to_thread(read_head, urls[0]))]
             await _warm(urls, layouts)
+        if at and at > 0:
+            try:
+                place = await _place(stream_id, at / 1000)
+                if place:
+                    url, index, times, _, _ = place
+                    clusters = {time: cluster for time, cluster, _, kind in index if kind == VIDEO}
+                    # the player starts at one of the last two keyframes; at most 16 MiB
+                    last = clusters[times[-1]]
+                    start = max(clusters[times[-2:][0]], last - (8 << 20))
+                    await asyncio.to_thread(_read_ahead, url, start, last - start + (8 << 20))
+            except Exception as e:
+                LOGGER.info(f"[EDL] resume place not prepared: {type(e).__name__}")
         if layouts and layouts[0]["fonts"] and not ANDROID:  # up to 45 MB: too much for mobile data
-            await asyncio.to_thread(_read, urls[0], 0, sum(layouts[0]["fonts"]))
+            await asyncio.to_thread(_read_ahead, urls[0], 0, sum(layouts[0]["fonts"]))
     except Exception as e:
         LOGGER.info(f"[EDL] not prepared: {e!r}")
 
 
-def prepare(stream_id: str) -> None:
-    _keep(_prepare(stream_id))
+def prepare(stream_id: str, at: int | None = None) -> None:
+    _keep(_prepare(stream_id, at))
 
 
 # The mpv timeline of a split file, or None when its parts are byte-split pieces of one file
@@ -363,14 +397,13 @@ async def open_edl(stream_id: str, part_urls: list) -> str | None:
     return build_edl(urls, seams)
 
 
-# The last keyframe up to `position` (seconds in the whole film). A player that starts between two keyframes first loads
-# everything from the one before, up to 10 s of film. And when a subtitle is picked while it opens, mpv goes back 11 s
-# and loads up to 20 s again, so for the first moments that stretch is empty (see skipped).
-async def keyframe_before(stream_id: str, position: float) -> float:
+# (address of the part that has `position` (seconds in the whole film), its index, its keyframe times up to there,
+# where the part starts in the film, and in itself), or None when that is not known
+async def _place(stream_id: str, position: float) -> tuple | None:
     seams = ((await _store().find_one({"_id": stream_id})) or {}).get("seams") or []
     urls = await _own_urls(stream_id)
     if len(urls) != len(seams) + 1:
-        return position  # nobody knows yet in which part it is
+        return None  # nobody knows yet in which part it is
     begun = begin = 0  # where the part starts in the film, and in itself
     number = 0
     for stop, next_begin, _ in seams:
@@ -378,22 +411,28 @@ async def keyframe_before(stream_id: str, position: float) -> float:
             break
         begun, begin, number = begun + stop - begin, next_begin, number + 1
     url = urls[number]
+    index = await asyncio.to_thread(lambda: _index(url, read_head(url)))
+    times = [time for time, _, _, kind in index if kind == VIDEO and time <= position - begun + begin]
+    return (url, index, times, begun, begin) if times else None
 
-    def find() -> float:
-        index = _index(url, read_head(url))
-        times = [time for time, _, _, kind in index if kind == VIDEO and time <= position - begun + begin]
-        if not times:
-            return position
-        # mpv looks for subtitles up to 10 s before the 11 s
-        first = max((time for time in times if time <= times[-1] - 22), default=0)
-        # after going back, mpv sometimes fails to decode up to the second keyframe: it must not be what the user sees
-        # The first cluster stays: it is read when the file is opened.
-        clusters = sorted({cluster for time, cluster, *_ in index
-                           if first <= time <= times[-2:][0] and cluster > index[0][1]})
-        gap = [(here, following - here) for here, following in zip(clusters, clusters[1:])]
-        _skipped[url.split("/")[-2]] = gap, clock.monotonic() + SKIP_SECONDS
-        return begun + max(times[-1] - begin, 0)
-    return await asyncio.to_thread(find)
+
+# The last keyframe up to `position` (seconds in the whole film). A player that starts between two keyframes first loads
+# everything from the one before, up to 10 s of film. And when a subtitle is picked while it opens, mpv goes back 11 s
+# and loads up to 20 s again, so for the first moments that stretch is empty (see skipped).
+async def keyframe_before(stream_id: str, position: float) -> float:
+    place = await _place(stream_id, position)
+    if not place:
+        return position
+    url, index, times, begun, begin = place
+    # mpv looks for subtitles up to 10 s before the 11 s
+    first = max((time for time in times if time <= times[-1] - 22), default=0)
+    # after going back, mpv sometimes fails to decode up to the second keyframe: it must not be what the user sees
+    # The first cluster stays: it is read when the file is opened.
+    clusters = sorted({cluster for time, cluster, *_ in index
+                       if first <= time <= times[-2:][0] and cluster > index[0][1]})
+    gap = [(here, following - here) for here, following in zip(clusters, clusters[1:])]
+    _skipped[url.split("/")[-2]] = gap, clock.monotonic() + SKIP_SECONDS
+    return begun + max(times[-1] - begin, 0)
 
 
 # The places (offset, length) of a file that a player which resumes it now gets empty. Each begins where the index points

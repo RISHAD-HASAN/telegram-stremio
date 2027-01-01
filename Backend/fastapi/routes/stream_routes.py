@@ -23,7 +23,7 @@ from Backend.helper.personal import resolve_token, token_matches
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.edl import jumps, keyframe_before, open_edl, skipped
+from Backend.helper.edl import jumps, keyframe_before, open_edl, playing, skipped
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -392,6 +392,8 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             client_ip_from(request),
             request.headers.get("user-agent", ""),
         ))
+        if not request.headers.get("user-agent", "").startswith("Python-urllib"):  # not the server's own reads
+            playing(id)
 
     if "parts" in decoded:
         if decoded.get("zip"):

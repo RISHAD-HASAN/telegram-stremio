@@ -1477,7 +1477,8 @@ async def get_streams(
     media_type: str,
     id: str,
     request: Request,
-    token_data: dict = Depends(resolve_token)
+    token_data: dict = Depends(resolve_token),
+    at: int | None = None,  # resume position in ms
 ):
     # Capture the real app/device from the addon-protocol UA (not the spoofed video UA)
     asyncio.create_task(record_client(
@@ -1605,6 +1606,6 @@ async def get_streams(
         if name_count[s["name"]] > 1 and SettingsManager.current().stream_formatter == "default":
             seen[s["name"]] = seen.get(s["name"], 0) + 1
             s["name"] = f"{s['name']} ({seen[s['name']]})"
-    prepare(streams[0]["url"].split("/")[-2])
+    prepare(streams[0]["url"].split("/")[-2], at)
     return {"streams": streams}
 

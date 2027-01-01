@@ -84,6 +84,10 @@ class Database:
                 
                 LOGGER.info(f"{db_type} Database connected successfully: {masked_uri}")
 
+            # An emptied library is filled again only when the scans start at the first message
+            if any(getattr(c, "was_damaged", False) is True for key, c in self.clients.items() if key != "tracking"):
+                await self.dbs["tracking"]["scan_state"].delete_one({"_id": "scan"})
+
             state = await self.dbs["tracking"]["state"].find_one({"_id": "db_index"})
             if not state:
                 await self.dbs["tracking"]["state"].insert_one({"_id": "db_index", "current_index": 1})
@@ -97,6 +101,8 @@ class Database:
 
         except Exception as e:
             LOGGER.error(f"Database connection error: {e}")
+            if Telegram.LOGIN_MODE:  # e.g. an antivirus has the file: a scan now would lose what it finds. The app starts the helper again
+                raise
 
     # Create the indexes catalog/stream lookups rely on.
     # create_index is idempotent, so this is safe to call repeatedly.

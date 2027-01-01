@@ -569,7 +569,10 @@ async def mal_ids(video_ids: list[str] = Body(...), _: bool = Depends(require_au
 # The Nuvio app shows an anime as watched in every catalog, whatever id each one uses
 @app.post("/api/admin/same-anime")
 async def same_anime_ids(ids: list[str] = Body(...), _: bool = Depends(require_auth)):
-    return await same_anime(ids)
+    try:
+        return await same_anime(ids)
+    except ConnectionError as e:
+        raise HTTPException(503, str(e)) from e
 
 # Telegram user session login (replaces manual USER_SESSION_STRING)
 @app.get("/api/admin/settings/session")

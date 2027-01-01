@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import secrets
 import signal
 import sys
@@ -89,26 +90,27 @@ async def _start_bots():
 # Boot every subsystem then idle the bot
 async def start_services():
     global server_task
+    pause = asyncio.sleep if not Telegram.LOGIN_MODE else lambda seconds: asyncio.sleep(0)  # someone waits for the app
     try:
         LOGGER.info(f"Initializing Telegram Stremio v-{__version__}")
-        await asyncio.sleep(1.2)
+        await pause(1.2)
 
         await db.connect()
-        await asyncio.sleep(1.2)
+        await pause(1.2)
 
         await SettingsManager.initialize(db)
         app.add_middleware(SessionMiddleware, secret_key=SettingsManager.current().session_secret or secrets.token_hex(32))
         if verify_password("admin", SettingsManager.current().admin_password):
             LOGGER.warning("The web panel still uses the default admin password. Change it under Settings.")
-        await asyncio.sleep(0.5)
+        await pause(0.5)
 
         await scan_manager.load(db)
         dbcheck_manager.bind_db(db)
         duplicate_manager.bind_db(db)
-        await asyncio.sleep(0.3)
+        await pause(0.3)
 
         await db.reload_extra_databases(SettingsManager.current().extra_databases)
-        await asyncio.sleep(0.5)
+        await pause(0.5)
 
         await (start_stored_login() if Telegram.LOGIN_MODE else _start_bots())
 
@@ -172,7 +174,8 @@ async def stop_services():
 
 # The Nuvio app holds this program's input open; it closes when the app ends, even after a crash
 def _stop_with_app() -> None:
-    while sys.stdin.buffer.read(1):
+    # Not sys.stdin.read(): Python crashes when it ends while another thread waits in that
+    while os.read(sys.stdin.fileno(), 1):
         pass
     signal.raise_signal(signal.SIGINT)
 

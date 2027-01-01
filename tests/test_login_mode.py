@@ -10,7 +10,20 @@ import pytest
 from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 from pyrogram import raw
-from pyrogram.errors import AuthKeyDuplicated, AuthKeyUnregistered, PeerIdInvalid
+from pyrogram.errors import (
+    ApiIdInvalid,
+    AuthKeyDuplicated,
+    AuthKeyUnregistered,
+    FloodWait,
+    PasswordHashInvalid,
+    PeerIdInvalid,
+    PhoneCodeInvalid,
+    PhoneNumberBanned,
+    PhoneNumberFlood,
+    PhoneNumberInvalid,
+    PhonePasswordFlood,
+    UsernameNotOccupied,
+)
 
 from Backend.config import Telegram, config_problems
 from Backend.fastapi.routes import stream_routes
@@ -247,6 +260,32 @@ def test_a_chat_joined_after_the_start_can_be_added(monkeypatch):
     assert "-1002222222" in refused.value.detail and len(saved) == 1
 
 
+@pytest.mark.parametrize("pasted, found", [
+    ("https://t.me/c/1234567890/42", "-1001234567890"),
+    ("t.me/c/1234567890/7/42", "-1001234567890"),  # a post in a topic
+    ("https://web.telegram.org/a/#-1001234567890", "-1001234567890"),
+    ("https://web.telegram.org/k/#-1234567890", "-1001234567890"),
+    ("https://web.telegram.org/k/#@telegram", "-1001111111111"),
+    ("https://t.me/telegram/42", "-1001111111111"),
+    ("https://t.me/s/telegram", "-1001111111111"),
+    (" @telegram ", "-1001111111111"),
+    ("@somebody", None),  # a person
+    ("https://t.me/nothing_here", None),
+    ("https://t.me/+AbCdEfGh", "https://t.me/+AbCdEfGh"),  # refused later, like any other text
+    ("1234567890", "1234567890"),
+    ("-1001234567890", "-1001234567890"),
+])
+def test_a_link_from_telegram_is_as_good_as_the_id(monkeypatch, pasted, found):
+    class User:
+        async def get_chat(self, name):
+            if name == "nothing_here":
+                raise UsernameNotOccupied()
+            return SimpleNamespace(id={"telegram": -1001111111111, "somebody": 12345}[name])
+
+    monkeypatch.setattr(clients, "StreamBot", User())
+    assert asyncio.run(clients.channel_id(pasted)) == found
+
+
 def test_the_account_reads_what_a_bot_cannot(monkeypatch):
     monkeypatch.setattr(stream_routes, "multi_clients", {0: "account", 1: "bot"})
     monkeypatch.setattr(stream_routes, "_get_streamer", lambda client, index: client)
@@ -317,3 +356,108 @@ def test_only_files_in_ticked_chats_are_read(monkeypatch):
     assert not clients._is_wanted(posted(2234567890, file))
     assert clients._is_wanted(raw.types.UpdateDeleteChannelMessages(channel_id=1234567890, messages=[1], pts=1, pts_count=1))
     assert not clients._is_wanted(raw.types.UpdateUserTyping(user_id=1, action=raw.types.SendMessageTypingAction()))
+
+
+class LoginClient:
+    """Telegram's answers during a login; an exception is raised."""
+
+    def __init__(self, **answers):
+        self.answers, self.disconnected = answers, 0
+
+    async def _answer(self, step):
+        answer = self.answers.get(step)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer() if callable(answer) else answer
+
+    async def connect(self):
+        if self.answers.get("connect") == "never":
+            await asyncio.Event().wait()
+
+    async def send_code(self, phone):
+        return await self._answer("send_code")
+
+    async def sign_in(self, *args):
+        return await self._answer("sign_in")
+
+    async def check_password(self, password):
+        return await self._answer("password")
+
+    async def disconnect(self):
+        self.disconnected += 1
+
+
+@pytest.mark.parametrize("step, answer, message", [
+    ("connect", "never", "cannot be reached"),
+    ("send_code", ConnectionError(), "cannot be reached"),
+    ("send_code", PhoneNumberBanned(), "banned this phone number"),
+    ("send_code", PhoneNumberFlood(), "Try again tomorrow"),
+    ("send_code", PhonePasswordFlood(), "Try again tomorrow"),
+    ("send_code", PhoneNumberInvalid(), "Check the country code"),
+    ("send_code", ApiIdInvalid(), "API ID"),
+    ("send_code", FloodWait(90), "in 90 seconds"),
+    ("sign_in", FloodWait(3600), "in 61 minutes"),
+    ("sign_in", TimeoutError(), "cannot be reached"),
+    ("sign_in", PhoneCodeInvalid(), "code you entered is incorrect"),
+    ("sign_in", False, "no Telegram account"),
+    ("password", FloodWait(86400), "in 25 hours"),
+    ("password", PasswordHashInvalid(), "Incorrect two-step"),
+])
+def test_a_failed_login_step_says_why(monkeypatch, step, answer, message):
+    client = LoginClient(**{"send_code": SimpleNamespace(phone_code_hash="h"), step: answer})
+    monkeypatch.setattr(session_auth, "Client", lambda *args, **kwargs: client)
+    monkeypatch.setattr(session_auth, "CONNECT_SECONDS", 0.05)
+    monkeypatch.setattr(session_auth, "_PENDING", {})
+    monkeypatch.setattr(Telegram, "API_ID", 1)
+    monkeypatch.setattr(Telegram, "API_HASH", "x")
+
+    async def log_in():
+        login_id = (await session_auth.start_login("+12025550123"))["login_id"]
+        await (session_auth.submit_password if step == "password" else session_auth.submit_code)(login_id, "1")
+
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(log_in())
+    assert client.disconnected == (step in ("connect", "send_code"))
+
+
+@pytest.mark.parametrize("problem, connected", [
+    (None, True),
+    (ConnectionError("offline"), True),
+    (AuthKeyUnregistered(), False),
+])
+def test_a_login_that_was_ended_on_another_device_is_noticed(monkeypatch, problem, connected):
+    class User:
+        async def invoke(self, query):
+            if problem:
+                raise problem
+
+    async def run():
+        monkeypatch.setattr(Telegram, "LOGIN_MODE", True)
+        monkeypatch.setattr(session_auth, "db", SimpleNamespace(dbs={"tracking": AsyncMongoMockClient()["tracking"]}))
+        monkeypatch.setattr(session_auth.botmod, "multi_clients", {0: User()})
+
+        async def deactivate():
+            session_auth.botmod.multi_clients.clear()
+
+        monkeypatch.setattr(session_auth, "_deactivate", deactivate)
+        await session_auth.db.dbs["tracking"]["state"].insert_one({"_id": "user_session", "active": True, "name": "A"})
+        assert (await session_auth.get_session_status())["connected"] == connected
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_request_runs_to_its_end(monkeypatch):
+    done = []
+
+    async def send(session, wait):
+        await asyncio.sleep(wait)
+        done.append(session)
+
+    async def run():
+        monkeypatch.setattr(session_auth.botmod, "_send", send)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(session_auth.botmod._send_to_the_end("jump", 0.05), 0.01)
+        await asyncio.sleep(0.1)
+        assert done == ["jump"]  # else pyrogram would keep its answer in memory
+
+    asyncio.run(run())

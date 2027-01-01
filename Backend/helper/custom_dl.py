@@ -29,6 +29,9 @@ RECENT_STREAMS = deque(maxlen=20)
 STALE_STREAM_IDLE = 180
 _STALE_CLEANER_STARTED = False
 _MULTI_READ_AHEAD_CHUNKS = 16
+# On a slow line all requests of all readers share it. After 15 s everything they had loaded was thrown away, again and
+# again, and the video never went on.
+ANSWER_SECONDS = 60
 
 # Keep at most 128 MiB of recently fetched Direct chunks per process, 64 MiB on a phone. What edl.prepare read must
 # still be there when the user has chosen a stream.
@@ -37,6 +40,7 @@ _RECENT_CHUNK_TTL = 300
 _SPLIT_TYPES = BoundedDict(128)
 _CONTAINER_PROBE_BYTES = 4096
 _CONTAINER_PROBE_TIMEOUT = 1.0
+_joining: set = set()  # keeps late joins alive until they are done
 
 
 @dataclass
@@ -105,6 +109,7 @@ class ByteStreamer:
         self.client_index = client_index
         self._file_id_cache = BoundedDict(2000)
         self._session_lock = asyncio.Lock()
+        self._opening: dict = {}  # DC -> task that opens its session late
         if client_index >= 0:
             ByteStreamer._instances[client_index] = self
         self._tasks = [
@@ -115,7 +120,7 @@ class ByteStreamer:
 
     # Only the background tasks end; running streams keep working
     def close(self) -> None:
-        for task in self._tasks:
+        for task in (*self._tasks, *self._opening.values()):
             task.cancel()
 
     # A started and authorised media session for a DC, or an error
@@ -282,6 +287,7 @@ class ByteStreamer:
         queue_maxsize = max(1, prefetch)
         q: asyncio.Queue = asyncio.Queue(maxsize=queue_maxsize)
         stop_event = asyncio.Event()
+        taken = 0
 
         media_identity = _media_identity(file_id)
         media_session = await self._get_media_session(file_id)
@@ -305,16 +311,24 @@ class ByteStreamer:
 
         session_pool = [(client_index, media_session, location_box, self)]
 
+        async def join_pool(ec_idx, ec_streamer, ec_file_id):
+            try:
+                if _media_identity(ec_file_id) != media_identity:
+                    return
+                ec_session = ec_streamer.client.media_sessions.get(ec_file_id.dc_id) or await ec_streamer._late_session(ec_file_id)
+                ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
+                session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
+            except Exception as e:
+                LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+
         if extra_clients:
             for ec_idx, ec_streamer, ec_file_id in extra_clients:
-                try:
-                    if _media_identity(ec_file_id) != media_identity:
-                        continue
-                    ec_session = await ec_streamer._get_media_session(ec_file_id)
-                    ec_loc_box = [await ByteStreamer._get_location(ec_file_id)]
-                    session_pool.append((ec_idx, ec_session, ec_loc_box, ec_streamer))
-                except Exception as e:
-                    LOGGER.warning("Skipping extra client %s (session setup failed): %s", ec_idx, e)
+                if ec_file_id.dc_id in ec_streamer.client.media_sessions:
+                    await join_pool(ec_idx, ec_streamer, ec_file_id)
+                else:  # opening a session takes seconds; the first byte must not wait for it
+                    task = asyncio.create_task(join_pool(ec_idx, ec_streamer, ec_file_id))
+                    _joining.add(task)
+                    task.add_done_callback(_joining.discard)
 
         cache_identity = None
         if rewind_scope and chat_id is not None and message_id is not None and chunk_size in (self.CHUNK_SIZE, 512 * 1024):
@@ -348,9 +362,10 @@ class ByteStreamer:
                         c_session.send(
                             raw.functions.upload.GetFile(
                                 location=location, offset=off, limit=chunk_size
-                            )
+                            ),
+                            timeout=ANSWER_SECONDS,
                         ),
-                        timeout=15.0,
+                        timeout=ANSWER_SECONDS,
                     )
                     chunk_bytes = getattr(r, "bytes", None) if r else None
                     actual = len(chunk_bytes) if chunk_bytes is not None else 0
@@ -400,14 +415,14 @@ class ByteStreamer:
             # Keep free slots fetching while a slow chunk holds up ordered delivery.
             window_size = _MULTI_READ_AHEAD_CHUNKS if max_parallel > 1 else 1
 
+            # A player opens every part of a split film but reads on in one: load far ahead only for a reader that goes on.
+            def may_schedule():
+                return len(scheduled_tasks) < min(window_size, 2 + taken) and next_to_schedule < part_count
+
             def fill_window():
                 nonlocal next_to_schedule
                 in_flight = {task for task in scheduled_tasks if not task.done()}
-                while (
-                    len(in_flight) < max_parallel
-                    and len(scheduled_tasks) < window_size
-                    and next_to_schedule < part_count
-                ):
+                while len(in_flight) < max_parallel and may_schedule():
                     off = offset + next_to_schedule * chunk_size
                     task = asyncio.create_task(fetch_chunk_with_retries(next_to_schedule, off))
                     scheduled_tasks.append(task)
@@ -419,7 +434,7 @@ class ByteStreamer:
                 in_flight = fill_window()
                 while scheduled_tasks and not stop_event.is_set():
                     next_task = scheduled_tasks[0]
-                    if not next_task.done() and len(scheduled_tasks) < window_size and next_to_schedule < part_count:
+                    if not next_task.done() and may_schedule():
                         await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
                         if not next_task.done():
                             in_flight = fill_window()
@@ -445,6 +460,7 @@ class ByteStreamer:
             await q.put((None, None))
 
         async def consumer_generator():
+            nonlocal taken
             stream_entry["last_ts"] = time.time()
             if report_playback:
                 ACTIVE_STREAMS[stream_id] = stream_entry
@@ -480,6 +496,7 @@ class ByteStreamer:
                         break
 
                     off, chunk = off_chunk
+                    taken += 1
                     if off is None and chunk is None:
                         break
 
@@ -609,6 +626,14 @@ class ByteStreamer:
 
             self.client.media_sessions[dc] = session
             return session
+
+    # One late opening per DC: every stream that waits shares it, and close() ends it
+    async def _late_session(self, file_id: FileId) -> Session:
+        dc = file_id.dc_id
+        if dc not in self._opening:
+            self._opening[dc] = task = asyncio.create_task(self._get_media_session(file_id))
+            task.add_done_callback(lambda _: self._opening.pop(dc, None))
+        return await asyncio.shield(self._opening[dc])
 
     @staticmethod
     async def _get_location(file_id: FileId) -> Union[

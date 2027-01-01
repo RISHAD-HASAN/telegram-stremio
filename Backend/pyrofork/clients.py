@@ -1,7 +1,8 @@
+import re
 from asyncio import create_task, gather
 
 from pyrogram import Client, raw, utils
-from pyrogram.errors import ChannelInvalid, ChannelPrivate, PeerIdInvalid, Unauthorized
+from pyrogram.errors import BadRequest, ChannelInvalid, ChannelPrivate, PeerIdInvalid, Unauthorized
 
 from Backend.config import Telegram
 from Backend.fastapi.routes.stream_routes import _streamer_by_client, warm_streamers
@@ -197,6 +198,26 @@ async def can_open(chat_id: str) -> bool:
         except (ChannelInvalid, ChannelPrivate, PeerIdInvalid, KeyError, ValueError):
             pass
     return False
+
+
+_WEB = r"(?:https?://)?web\.telegram\.org/\w+/?#"
+_ID_LINK = re.compile(rf"(?:(?:https?://)?t\.me/c/|{_WEB}-(?:100(?=\d{{10}}))?)(\d+)")
+_NAME_LINK = re.compile(rf"(?:(?:https?://)?t\.me/(?:s/)?|(?:{_WEB})?@)(\w{{4,}})")
+
+
+# The ID behind what people copy in Telegram: the link of a post, a web.telegram.org address or an @name.
+# Anything else comes back as it is; None when no channel or group has that name.
+async def channel_id(text: str) -> str | None:
+    text = str(text).strip()
+    if link := _ID_LINK.match(text):
+        return f"-100{link[1]}"
+    if link := _NAME_LINK.match(text):
+        try:
+            found = (await StreamBot.get_chat(link[1])).id
+        except (BadRequest, KeyError, ValueError):
+            return None
+        return str(found) if str(found).startswith("-100") else None
+    return text
 
 
 # Bring up the main client plus every configured extra client

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from typing import Any, Dict, List, Optional
 
@@ -53,11 +54,17 @@ def _fmt_elapsed(seconds: float) -> str:
     return f"{s}s"
 
 
+# How often the library file could not be written. Only login mode has one, and only then its module is loaded.
+def _failed_saves() -> int:
+    return getattr(sys.modules.get("Backend.helper.file_db"), "failed_saves", 0)
+
+
 class ScanManager:
     def __init__(self) -> None:
         self._db = None
         self._task: Optional[asyncio.Task] = None
         self._cancel = False
+        self._busy: set = set()  # messages whose title could not be looked up in this batch
         self._lock = asyncio.Lock()
         self._persist_lock = asyncio.Lock()
         self._scan_new_lock = asyncio.Lock()
@@ -562,7 +569,8 @@ class ScanManager:
             to_process = [m for m in messages if m is not None and not m.empty]
             batch_had_content = bool(to_process)
 
-            unmatched, failed = s["counters"]["skipped_meta"], cinemeta.failed_requests
+            unmatched, failed, unsaved = s["counters"]["skipped_meta"], cinemeta.failed_requests, _failed_saves()
+            self._busy = set()
             if to_process:
                 s["counters"]["total_found"] += len(to_process)
                 known_existing = None
@@ -587,6 +595,9 @@ class ScanManager:
                 await self._persist()
                 return False
 
+            if _failed_saves() > unsaved:
+                return self._stop_channel(f"the disk is full or cannot be written to, files from id {current} are not saved")
+
             # Without internet every title lookup fails like an unknown title does
             if s["counters"]["skipped_meta"] > unmatched:
                 online = await cinemeta.reachable()
@@ -598,6 +609,9 @@ class ScanManager:
                         continue
                     if not online:
                         return self._stop_channel(f"could not look up titles from id {current}")
+                    from Backend.pyrofork.plugins.receiver import _remember
+                    for msg_id in self._busy:  # still too busy: tried again at the next start
+                        await _remember(int(chat_id), msg_id)
             offline = 0
 
             empty_streak = 0 if batch_had_content else empty_streak + 1
@@ -736,6 +750,7 @@ class ScanManager:
                 getattr(message.animation, "duration", 0) or 0,
             )
 
+        failed = cinemeta.failed_requests
         try:
             metadata_info = await metadata(
                 clean_filename(title), channel_int, msg_id,
@@ -759,6 +774,8 @@ class ScanManager:
 
         if metadata_info is None:
             s["counters"]["skipped_meta"] += 1
+            if cinemeta.failed_requests > failed:
+                self._busy.add(msg_id)
             try:
                 await route_to_skip_channel(client, message)
             except Exception as e:

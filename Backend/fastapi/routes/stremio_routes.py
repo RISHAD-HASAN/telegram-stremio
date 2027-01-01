@@ -1415,7 +1415,10 @@ async def get_unlisted(token: str, id: str, token_data: dict = Depends(resolve_t
         return {"meta": {}}
     meta = (await get_meta(token, "series", id, token_data))["meta"]
     videos = meta.get("videos") or []
-    numbers = await not_on_page(db, id, {(v["season"], v["episode"]) for v in videos})
+    try:
+        numbers = await not_on_page(db, id, {(v["season"], v["episode"]) for v in videos})
+    except ConnectionError as e:
+        raise HTTPException(503, str(e)) from e
     return {"meta": {**meta, "videos": [v for v in videos if (v["season"], v["episode"]) in numbers]}}
 
 
@@ -1474,7 +1477,8 @@ async def get_streams(
     media_type: str,
     id: str,
     request: Request,
-    token_data: dict = Depends(resolve_token)
+    token_data: dict = Depends(resolve_token),
+    at: int | None = None,  # resume position in ms
 ):
     # Capture the real app/device from the addon-protocol UA (not the spoofed video UA)
     asyncio.create_task(record_client(
@@ -1531,6 +1535,9 @@ async def get_streams(
         # Own-bot streaming was a per-user feature; this server uses its own bots
         via = None
         for quality in media_details.get("telegram", []):
+            numbers = {p.get("part_number") or 0 for p in quality.get("parts") or []}
+            if len(numbers) > 1 and (min(numbers) > 1 or max(numbers) - min(numbers) >= len(numbers)):
+                continue  # a part is missing at the start or in the middle
             if quality.get("id") and not quality.get("is_dead"):
                 filename = quality.get("name", "")
                 quality_str = quality.get("quality", "HD")
@@ -1541,23 +1548,26 @@ async def get_streams(
                 episode_start = combined.get("start") or 0 if combined else 0
                 name_key = combined_name_key(filename) if combined else ""
 
-                stream_name, stream_title = format_stream_details(
-                    filename, quality_str, size, is_split=bool(quality.get("group_key"))
-                )
+                can_join = len(quality.get("parts") or []) > 1 and not str(quality.get("group_key", "")).endswith(".zip")
+                # Its own player joins the parts of every file, so the app needs no second link and no word about parts
+                in_app = can_join and bool(Telegram.APP_KEY)
+                is_split = bool(quality.get("group_key")) and not in_app
+
+                stream_name, stream_title = format_stream_details(filename, quality_str, size, is_split=is_split)
 
                 sort_name = stream_name
-                original_url = f"{SettingsManager.current().base_url}/dl/{token}/{quality.get('id')}/video.mkv"
+                original_url = f"{SettingsManager.current().base_url}/{'edl' if in_app else 'dl'}/{token}/{quality.get('id')}/video.mkv"
 
                 # The loop variables are bound explicitly: without it every
                 # closure would read the last file of the loop (ruff B023).
                 def add(suffix, url, proxied=False, *, stream_name=stream_name, stream_title=stream_title,
                         filename=filename, size_bytes=size_bytes, combined=combined,
                         episode_start=episode_start, name_key=name_key, sort_name=sort_name,
-                        quality=quality, fmt_meta=fmt_meta, quality_str=quality_str):
+                        is_split=is_split, fmt_meta=fmt_meta, quality_str=quality_str):
                     name, title = stream_name, stream_title
                     custom = format_stream(
                         SettingsManager.current(), filename, size_bytes, addon_name=ADDON_NAME, proxied=proxied,
-                        is_split=bool(quality.get("group_key")), meta=fmt_meta, resolution=quality_str,
+                        is_split=is_split, meta=fmt_meta, resolution=quality_str,
                     )
                     if custom:
                         name, title = custom
@@ -1571,11 +1581,9 @@ async def get_streams(
 
                 add("", original_url)
 
-                parts_list = quality.get("parts") or []
-                if len(parts_list) > 1:
+                if can_join and not in_app:
                     # one seamless timeline over the parts (libmpv players); +1 sorts it first
-                    if not str(quality.get("group_key", "")).endswith(".zip"):
-                        streams.append({"name": f"{stream_name} (Continuous)", "title": stream_title, "url": f"{SettingsManager.current().base_url}/edl/{token}/{quality.get('id')}/video.mkv", "size_bytes": size_bytes + 1, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name, "behaviorHints": _stream_hints(_binge_group(quality_str, "continuous"), filename)})
+                    streams.append({"name": f"{stream_name} (Continuous)", "title": stream_title, "url": f"{SettingsManager.current().base_url}/edl/{token}/{quality.get('id')}/video.mkv", "size_bytes": size_bytes + 1, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name, "behaviorHints": _stream_hints(_binge_group(quality_str, "continuous"), filename)})
     if not streams:
         return {"streams": []}
 
@@ -1598,6 +1606,6 @@ async def get_streams(
         if name_count[s["name"]] > 1 and SettingsManager.current().stream_formatter == "default":
             seen[s["name"]] = seen.get(s["name"], 0) + 1
             s["name"] = f"{s['name']} ({seen[s['name']]})"
-    prepare(streams[0]["url"].split("/")[-2])
+    prepare(streams[0]["url"].split("/")[-2], at)
     return {"streams": streams}
 

@@ -1,10 +1,14 @@
 """Who gets in without a login or the secret link token. Run: python -m pytest tests"""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 from starlette.middleware.sessions import SessionMiddleware
 
 from Backend.config import Telegram
+from Backend.fastapi import main
 from Backend.fastapi.main import app
+from Backend.fastapi.routes import stremio_routes
 from Backend.helper import personal
 from Backend.helper.settings_manager import Settings, SettingsManager
 
@@ -54,3 +58,19 @@ def test_only_the_app_key_replaces_the_login(monkeypatch):
     assert allowed("secret", "secret")
     assert not allowed("secret", "wrong") and not allowed("secret", "")
     assert not allowed("", "")
+
+
+def test_an_outage_of_another_site_is_no_server_error(monkeypatch):
+    async def offline(*args):
+        raise ConnectionError("no answer")
+
+    async def found(*args, **kw):
+        return {"meta": {"videos": []}}
+
+    monkeypatch.setattr(Telegram, "APP_KEY", "secret")
+    monkeypatch.setattr(main, "same_anime", offline)
+    assert client.post("/api/admin/same-anime", json=["tt1"], headers={"X-App-Key": "secret"}).status_code == 503
+    monkeypatch.setattr(stremio_routes, "db", SimpleNamespace(get_media_details=found))
+    monkeypatch.setattr(stremio_routes, "get_meta", found)
+    monkeypatch.setattr(stremio_routes, "not_on_page", offline)
+    assert status(f"/stremio/{personal.addon_token()}/unlisted/series/tt1.json") == 503

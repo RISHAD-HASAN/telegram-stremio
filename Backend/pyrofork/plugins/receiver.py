@@ -17,6 +17,7 @@ from Backend.helper.gap_filler import is_repost
 from Backend.helper.manual_add import parse_tg_range_spec, resolve_telegram_message, stamp_caption_with_id
 from Backend.helper.metadata import extract_default_id, metadata
 from Backend.helper.metadata.parse import quality_hint_from_media
+from Backend.helper.metadata.providers import cinemeta
 from Backend.helper.pyro import apply_video_thumb_to_metadata, clean_filename, finalize_media_name, get_readable_file_size
 from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.skip_channel import is_skip_channel, route_to_skip_channel
@@ -334,6 +335,7 @@ async def file_receive_handler(client: Client, message: Message):
                     getattr(message.animation, "duration", 0) or 0,
                 )
 
+            failed = cinemeta.failed_requests
             metadata_info = await metadata(clean_filename(title), int(channel), msg_id, override_id=override_id or extract_default_id(message.caption or ""), season_hint=season_hint, quality_hint=quality_hint)
             # Fallback to raw file_name if caption was used as title and metadata failed
             if metadata_info is None and message.caption and getattr(file, "file_name", None):
@@ -346,7 +348,8 @@ async def file_receive_handler(client: Client, message: Message):
             if metadata_info is None:
                 LOGGER.warning(f"Metadata failed for file: {title} (ID: {msg_id})")
                 await route_to_skip_channel(client, message)
-                await _forget(message.chat.id, message.id)
+                if cinemeta.failed_requests == failed:  # else the title server was busy, and the next start tries again
+                    await _forget(message.chat.id, message.id)
                 return
 
             title = _finalize_title(title, metadata_info)

@@ -18,8 +18,12 @@ async def _restart(self) -> None:
                 await self.stop()
             except Exception:
                 pass
+            unanswered = list(self.results.values())
             try:
                 await self.start()
+                # The new connection does not answer what the old one was asked: ask again now, not after the timeout
+                for result in unanswered:
+                    result.event.set()
                 return
             except Exception as e:
                 LOGGER.warning(f"Telegram session restart failed, retrying in {delay}s: {e}")
@@ -28,6 +32,17 @@ async def _restart(self) -> None:
 
 
 Session.restart = _restart
+
+# pyrogram keeps the answer of a cancelled request, up to 1 MB of video, for as long as the session lives. Every jump in a
+# film cancels some, so they run to their end.
+_send = Session.send
+
+
+async def _send_to_the_end(self, *args, **kwargs):
+    return await asyncio.shield(_send(self, *args, **kwargs))
+
+
+Session.send = _send_to_the_end
 
 # Primary client: the main bot (loads plugins), or in login mode the user's own
 # account (gets its session and handlers in clients.start_login)

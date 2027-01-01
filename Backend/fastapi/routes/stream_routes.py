@@ -23,7 +23,7 @@ from Backend.helper.personal import resolve_token, token_matches
 from Backend.helper.analytics import client_ip_from, record_stream_start
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
-from Backend.helper.edl import jumps, keyframe_before, open_edl, skipped
+from Backend.helper.edl import jumps, keyframe_before, open_edl, playing, skipped
 from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -132,7 +132,7 @@ async def decay_client_failures() -> None:
 def get_parallel_prefetch(client_count: int) -> tuple[int, int]:
     # Telegram takes about 0.3 s to answer, so 4 requests at once would hold a fast line back to 7 MB/s after a jump
     parallelism = 8 if Telegram.LOGIN_MODE else min(max(math.ceil(client_count / 5), 2), 6)
-    prefetch = 8
+    prefetch = 2 if Telegram.LOGIN_MODE else 8  # more is loaded ahead by the reader itself, see may_schedule
     return parallelism, prefetch
 
 
@@ -226,7 +226,7 @@ async def _resolve_split_filename_mime(streamer: ByteStreamer, file_id):
 
 
 def _content_disposition(file_name, disposition="inline"):
-    ascii_fallback = file_name.encode("ascii", "ignore").decode("ascii").replace('"', "").strip() or "file"
+    ascii_fallback = re.sub(r'[^\x20-\x7e]|"', "", file_name).strip() or "file"
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(file_name, safe='')}"
 
 
@@ -392,6 +392,8 @@ async def stream_handler(request: Request, token: str, id: str, name: str, token
             client_ip_from(request),
             request.headers.get("user-agent", ""),
         ))
+        if not request.headers.get("user-agent", "").startswith("Python-urllib"):  # not the server's own reads
+            playing(id)
 
     if "parts" in decoded:
         if decoded.get("zip"):

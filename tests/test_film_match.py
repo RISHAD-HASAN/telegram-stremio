@@ -27,6 +27,8 @@ def test_the_year_is_not_part_of_the_title(name, title, year):
     ("Heat 1995 1080p WEB-DL H-264-GRP.mkv", None),
     ("Heat 1995 1080p DDP5.1H.265-GRP.mkv", None),
     ("Bleach 264 1080p H 265.mkv", 264),
+    ("heat 1995 1080p h 265-grp.mkv", None),
+    ("Heat 1995 1080p - H 264-GRP.mkv", None),  # the codec right after a dash
     ("Bleach.264.1080p.mkv", 264),
 ])
 def test_the_codec_is_not_an_episode(name, episode):

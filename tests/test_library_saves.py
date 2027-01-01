@@ -7,8 +7,9 @@ import pytest
 from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
 
+from Backend.config import Telegram
 from Backend.fastapi.routes import api_routes
-from Backend.helper import custom_dl, database, pyro, scan_manager, subtitles
+from Backend.helper import custom_dl, database, pyro, scan_manager, subtitles, task_manager
 from Backend.helper.database import Database
 from Backend.helper.metadata.providers import cinemeta, tvdb
 from Backend.helper.settings_manager import Settings, SettingsManager
@@ -96,6 +97,27 @@ def test_a_file_of_two_episodes_is_deleted_with_the_last_one(db, monkeypatch):
 
     asyncio.run(run())
     assert gone == [7]
+
+
+@pytest.mark.parametrize("login, deleted", [(True, []), (False, [(-1001, [7])])])
+def test_login_mode_never_deletes_from_telegram(db, monkeypatch, login, deleted):
+    gone = []
+
+    async def delete_chunk(client, label, chat_id, ids):
+        gone.append((chat_id, ids))
+        return []
+    monkeypatch.setattr(Telegram, "LOGIN_MODE", login)
+    monkeypatch.setattr(task_manager, "_bot_pool", lambda: [("bot", None)])
+    monkeypatch.setattr(task_manager, "_delete_chunk", delete_chunk)
+
+    async def run():
+        await save(db, info("movie", "tt2", 2, await scan_manager.encode_string({"chat_id": 1, "msg_id": 7})), 7)
+        await db.delete_document("movie", 2, 1)
+        await asyncio.sleep(0.1)  # the delete runs as its own task
+        assert await titles(db, "movie") == []
+
+    asyncio.run(run())
+    assert gone == deleted
 
 
 def test_a_failed_merge_keeps_the_files(db, monkeypatch):

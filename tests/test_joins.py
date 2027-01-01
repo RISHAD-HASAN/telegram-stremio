@@ -504,7 +504,7 @@ def test_a_split_film_is_read_in_the_part_that_has_the_position(library, reads, 
     # position 50 s is 22 s into the second part, which begins at 28 s
     prepared(library, at)
     assert long_reads(reads) == [(title, clusters[before], clusters[last] - clusters[before] + 8 * MIB)]
-    assert edl._ahead == {single(0), single(1)} and edl._skipped == {}
+    assert edl._ahead == {library, single(0), single(1)} and edl._skipped == {}
 
 
 @pytest.mark.parametrize("head", [None, b"piece"])  # joins not known yet; byte-split pieces
@@ -583,6 +583,70 @@ def test_a_newer_preparation_ends_the_long_reads_of_another_title(library, monke
     assert len(download.sizes) == pieces and edl._ahead == {titles[next_title]}
 
 
+OTHER_PARTS = [{"chat_id": 1, "msg_id": 7}, {"chat_id": 1, "msg_id": 8}]
+
+
+def ids_of(parts):
+    """The link of the group, then the links of its parts."""
+    return [asyncio.run(encode_string(ids)) for ids in ({"parts": parts}, *parts)]
+
+
+@pytest.mark.parametrize("link", [0, 1, 2], ids=["group", "first part", "second part"])
+def test_a_prepared_split_film_keeps_reading_ahead_when_it_is_played(library, reads, monkeypatch, link):
+    prepared(library)
+    client, _ = title_server(monkeypatch)
+    monkeypatch.setattr(stream_routes, "playing", edl.playing)  # the real one, behind the real route
+    url = f"/dl/t/{ids_of(PARTS)[link]}/video.mkv"
+    assert client.get(url, headers={"User-Agent": "libmpv"}).status_code == 200
+    assert edl._ahead == set(ids_of(PARTS))
+    download = Download()
+    monkeypatch.setattr(edl, "_open_own", download)
+    REAL_READ_AHEAD(f"http://127.0.0.1/dl/t/{single()}/video.mkv", 0, 4 * MIB)
+    assert download.sizes == [MIB] * 4
+
+
+def test_playing_the_group_during_a_long_read_does_not_stop_it(library, reads, monkeypatch):
+    prepared(library)
+    download = Download(lambda: edl.playing(library))
+    monkeypatch.setattr(edl, "_open_own", download)
+    REAL_READ_AHEAD(f"http://127.0.0.1/dl/t/{single()}/video.mkv", 0, 4 * MIB)
+    assert download.sizes == [MIB] * 4 and download.closed
+
+
+def test_another_video_takes_the_place_of_a_prepared_split_film(library, reads):
+    prepared(library)
+    assert edl._ahead == set(ids_of(PARTS))
+    prepared(ids_of(OTHER_PARTS)[0])
+    assert edl._ahead == set(ids_of(OTHER_PARTS))
+    edl.playing(library)
+    assert edl._ahead == set()
+
+
+def test_a_prepared_single_file_is_the_only_one_read_ahead(library, reads):
+    prepared(library)
+    prepared(single())
+    assert edl._ahead == {single()}
+
+
+def test_no_connection_is_opened_for_a_read_that_is_not_wanted(monkeypatch):
+    monkeypatch.setattr(edl, "_ahead", {"new"})
+    monkeypatch.setattr(edl, "_open_own", lambda *_, **__: pytest.fail("opened a connection"))
+    assert REAL_READ_AHEAD("http://127.0.0.1/dl/t/old/video.mkv", 0, 4 * MIB) is None
+
+
+def test_another_video_played_before_the_long_read_means_no_connection(library, reads, monkeypatch):
+    opened = []
+
+    async def warm(urls, layouts):
+        edl.playing("other")  # while the start is still being read
+
+    monkeypatch.setattr(edl, "_warm", warm)
+    monkeypatch.setattr(edl, "_read_ahead", REAL_READ_AHEAD)
+    monkeypatch.setattr(edl, "_open_own", lambda *_, **__: opened.append(1) or Download())
+    prepared(single())
+    assert opened == []
+
+
 def title_server(monkeypatch, found=True, allowed=True):
     """The app's two routes over HTTP; returns (client, what `prepare` and `playing` were called with)."""
     from fastapi import FastAPI
@@ -639,7 +703,12 @@ def test_the_stream_list_passes_the_position_on(monkeypatch):
 def test_a_title_without_streams_is_not_prepared(monkeypatch, found, allowed):
     client, calls = title_server(monkeypatch, found, allowed)
     assert client.get("/stremio/t/stream/movie/tt1254207.json?at=5000").json() == {"streams": []}
-    assert client.get("/stremio/t/stream/movie/nonsense.json?at=5000").status_code in (200, 400)
+    assert calls["prepare"] == []
+
+
+def test_a_refused_id_is_not_prepared(monkeypatch):
+    client, calls = title_server(monkeypatch)  # the title is there and allowed: only the id is wrong
+    assert client.get("/stremio/t/stream/anime/kitsu:nonsense.json?at=5000").status_code == 400
     assert calls["prepare"] == []
 
 

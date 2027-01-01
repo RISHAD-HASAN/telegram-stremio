@@ -50,8 +50,10 @@ def _read(url: str, start: int, length: int) -> bytes:
 
 # Only for the server to keep it in memory; closing the connection ends the download
 def _read_ahead(url: str, start: int, length: int) -> None:
+    file_id = url.split("/")[-2]
+    if file_id not in _ahead:
+        return
     with _open_own(Request(url, headers={"Range": f"bytes={start}-{start + length - 1}"}), timeout=60) as r:
-        file_id = url.split("/")[-2]
         while file_id in _ahead and r.read(1 << 20):
             pass
 
@@ -350,7 +352,7 @@ def _keep(work) -> None:
 async def _prepare(stream_id: str, at: int | None) -> None:
     try:
         urls = await _own_urls(stream_id)
-        ids = {url.split("/")[-2] for url in urls}
+        ids = {stream_id, *(url.split("/")[-2] for url in urls)}
         _ahead.update(ids)
         _ahead.intersection_update(ids)  # never empty in between: a running read of the same film would stop
         if len(urls) > 1:

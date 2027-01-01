@@ -392,6 +392,7 @@ class ByteStreamer:
             dc = file_id.dc_id
             connections, tasks, asked_at = [], [], []
             mine = False
+            replaced = False
 
             def start(connection):
                 if dc in connection[3]._silent:  # one piece per ANSWER_SECONDS tries it, not all at once
@@ -412,31 +413,49 @@ class ByteStreamer:
                             if n:
                                 for connection, other, since in zip(connections, tasks, asked_at):
                                     c_idx, _, _, c_streamer = connection
-                                    if not other.done() and c_streamer._answered.get(dc, (0, 0))[0] <= since:
+                                    # One asked a moment ago had no time to answer
+                                    if (not other.done() and c_streamer._answered.get(dc, (0, 0))[0] <= since
+                                            and time.monotonic() - since >= ANSWER_SECONDS / 12):
                                         c_streamer._silent[dc] = time.monotonic() + ANSWER_SECONDS
                                         client_failures[c_idx] = client_failures.get(c_idx, 0) + 1
+                                        LOGGER.warning("Connection %s does not answer, trying others first", c_idx)
                             return task.result()
                     if all(t.done() for t in tasks):
                         return tasks[0].result()  # raises what the first connection raised
 
+                    others = [c for c in session_pool if c not in connections]
+                    spare = [c for c in others if dc not in c[3]._silent]
+                    # Before anyone has answered, the last one: the first ones already wait for the first pieces
+                    best = max(reversed(spare), key=lambda c: c[3]._answered.get(dc, (0, 0))[0], default=None)
+
+                    # The first request gave up while later ones still run: ask again now. When those give up too, the
+                    # reader's 90 s are over.
+                    if (mine and not replaced and tasks[0].done() and not tasks[0].cancelled()
+                            and isinstance(tasks[0].exception(), (asyncio.TimeoutError, OSError))):
+                        replaced = True
+                        start(best or first)
+                        continue
+
                     # A silent connection holds up every later piece, so a late piece is asked from another one too.
                     # Late is measured against the others: a line that is slow as a whole must not get extra requests.
                     since = asked_at[-1]
-                    others = [c for c in session_pool if c not in connections]
                     seconds = [a[1] for c in others if (a := c[3]._answered.get(dc)) and a[0] > since]
                     limit = max(ANSWER_SECONDS / 12, 3 * statistics.median(seconds)) if seconds else ANSWER_SECONDS / 4
                     if time.monotonic() - since < limit or len(tasks) >= 3 or (extra_taken and not mine):
                         continue
-                    spare = [c for c in others if dc not in c[3]._silent]
-                    if spare:
+                    if best:
                         mine = extra_taken = True
-                        start(max(spare, key=lambda c: c[3]._answered.get(dc, (0, 0))[0]))
+                        start(best)
             finally:
                 if mine:
                     extra_taken = False
                 for task in tasks:
                     task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                if len(tasks) > 1:  # download_chunk sees at most the error of the first
+                    for connection, result in zip(connections, results):
+                        if isinstance(result, Exception):  # not CancelledError, which is a request that lost
+                            LOGGER.warning("Connection %s failed on a late piece: %s", connection[0], type(result).__name__)
 
         async def download_chunk(seq_idx: int, off: int, cache_key: tuple | None, shared: bool = False) -> bytes | None:
             tries = 0

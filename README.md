@@ -13,7 +13,9 @@
 [What is new](CHANGELOG.md) ·
 [Report a problem](https://github.com/RISHAD-HASAN/telegram-stremio/issues/new/choose)
 
-![The library page with a demo library of Blender's open films](docs/library.webp)
+![The library page in the Night theme, with a demo library of Blender's open films](docs/library.webp)
+
+<sub>A demo library with drawn posters. Yours shows the real posters of your files.</sub>
 
 </div>
 

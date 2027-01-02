@@ -1,0 +1,52 @@
+name: Something does not work
+description: Report a problem with the server
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Never post your API hash, login code, bot token, database address, phone number or add-on link."
+  - type: input
+    id: version
+    attributes:
+      label: Version (Settings > System)
+      placeholder: "5.3.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows, Linux, macOS]
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How do you run it?
+      options: [Login mode, Bot and MongoDB]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. Open ...
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: Name of the file, if it is about a wrong or missing title
+      placeholder: "Show.Name.S01E02.1080p.mkv"
+  - type: textarea
+    id: more
+    attributes:
+      label: Lines from log.txt, a screenshot, or anything else that helps

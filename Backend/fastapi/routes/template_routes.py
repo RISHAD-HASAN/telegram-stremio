@@ -172,10 +172,6 @@ async def edit_media_page(request: Request, tmdb_id: int, db_index: int, media_t
     return templates.TemplateResponse(request=request, name="media_edit.html", context=ctx)
 
 
-
-
-
-
 # Tools shell (WebUI replacement for scan/rescan/dbcheck commands)
 async def tools_page(request: Request, _: bool = Depends(require_auth)):
     ctx = _base_context(request)

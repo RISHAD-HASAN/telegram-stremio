@@ -916,7 +916,7 @@
                 >
                     <div class="flex items-start gap-4">
                         <img
-                            src="${item.poster || '/static/placeholder.svg'}"
+                            src="${escapeHtml(item.poster || '/static/placeholder.svg')}"
                             alt="${escapeHtml(item.title || 'Poster')}"
                             class="match-thumb" width="72" height="108"
                             onerror="this.src='/static/placeholder.svg'"
@@ -1307,7 +1307,7 @@
         tr.innerHTML = `
             <td class="px-4 py-3 font-medium text-text">${medal}Bot ${r.client_index + 1} <span class="text-xs text-text-secondary">(DC ${r.dc_id})</span></td>
             <td data-label="Ping" class="px-4 py-3 text-text">${ping}</td>
-            <td data-label="Speed" class="px-4 py-3 text-text">${speed}${isErr ? `<div class="text-xs text-danger mt-1 break-words">Error: ${r.error}</div>` : ''}</td>
+            <td data-label="Speed" class="px-4 py-3 text-text">${speed}${isErr ? `<div class="text-xs text-danger mt-1 break-words">Error: ${escapeHtml(r.error)}</div>` : ''}</td>
             <td data-label="Time" class="px-4 py-3 text-text-secondary text-sm">${r.time_taken_sec !== null ? `${r.time_taken_sec.toFixed(2)}s` : '—'}</td>
             <td data-label="Downloaded" class="px-4 py-3 text-text-secondary text-xs">${r.bytes_downloaded ? `${(r.bytes_downloaded / 1048576).toFixed(2)} MB` : '—'}</td>
             <td data-label="Status" class="px-4 py-3">${badge}</td>`;
@@ -1590,7 +1590,7 @@
         const div = document.createElement('div');
         div.className = 'flex flex-col sm:flex-row gap-2';
         div.setAttribute('data-sub-row', '');
-        div.innerHTML = `<input class="field-input flex-1 sub-url" placeholder="Telegram message link" value="${url}">
+        div.innerHTML = `<input class="field-input flex-1 sub-url" placeholder="Telegram message link" value="${escapeHtml(url)}">
             <select class="field-input sub-lang">${subtitleLangOptions()}</select>
             <button type="button" onclick="this.closest('[data-sub-row]').remove()" class="btn-ui btn-ghost w-full sm:w-auto">Remove</button>`;
         document.getElementById('subtitle-rows').appendChild(div);
@@ -1621,10 +1621,10 @@
                 return `<div class="quality-row rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div class="min-w-0 flex-1">
                         <div class="flex flex-wrap items-center gap-2">
-                            <span class="quality-badge bg-primary/15 text-primary border border-primary/25">${s.lang_label || s.lang_code || 'Unknown'}</span>
-                            <span class="pill">${where}${s.source || 'auto'}</span>
+                            <span class="quality-badge bg-primary/15 text-primary border border-primary/25">${escapeHtml(s.lang_label || s.lang_code || 'Unknown')}</span>
+                            <span class="pill">${where}${escapeHtml(s.source || 'auto')}</span>
                         </div>
-                        <p class="muted mt-2 text-sm break-all">${s.name || ''}</p>
+                        <p class="muted mt-2 text-sm break-all">${escapeHtml(s.name)}</p>
                     </div>
                     <button onclick="removeSubtitle(${s.chat_id}, ${s.msg_id}, this)" class="btn-ui btn-danger w-full sm:w-auto">Delete</button>
                 </div>`;

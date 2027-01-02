@@ -13,8 +13,7 @@ import Backend
 from Backend import db
 from Backend.helper.database import library_lock
 from Backend.helper.encrypt import encode_string
-from Backend.helper.gap_filler import is_repost
-from Backend.helper.manual_add import parse_tg_range_spec, resolve_telegram_message, stamp_caption_with_id
+from Backend.helper.manual_add import resolve_telegram_message, stamp_caption_with_id
 from Backend.helper.metadata import extract_default_id, metadata
 from Backend.helper.metadata.parse import quality_hint_from_media
 from Backend.helper.metadata.providers import cinemeta
@@ -274,9 +273,6 @@ async def file_receive_handler(client: Client, message: Message):
     if _already_seen("new", message.chat.id, message.id):
         return
     if is_skip_channel(message):
-        return
-    # A file that /missing is posting again keeps its library entry
-    if is_repost(message):
         return
 
     session = Backend.MANUAL_SESSION

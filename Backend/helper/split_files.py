@@ -45,16 +45,6 @@ def _is_episode_title_part(name: str, match: "re.Match") -> bool:
     return bool(re.search(r"[A-Za-z]{2,}", between))
 
 
-# Return the archive extension ('zip') if the name is a split archive part, else None
-def split_archive_ext(filename: str) -> Optional[str]:
-    if not filename:
-        return None
-    match = _find_split_match(filename.strip())
-    if match and match[3] and match[3].lower() in _ARCHIVE_SET:
-        return match[3].lower()
-    return None
-
-
 # Collapse separators into dots for stable grouping keys
 def _normalize(base: str) -> str:
     return _NORMALIZE_RE.sub('.', base).strip('.').lower()

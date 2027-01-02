@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
@@ -33,7 +33,6 @@ from Backend.fastapi.routes.api_routes import (
     delete_tv_quality_api,
     delete_tv_season_api,
     download_logs_api,
-    get_admin_stats_api,
     get_db_stats_api,
     get_user_activity_api,
     session_send_code_api,
@@ -188,17 +187,6 @@ except Exception:
 # Streaming and Stremio routers
 app.include_router(stream_router)
 app.include_router(stremio_router)
-
-
-# Background tasks started on boot.
-@app.on_event("startup")
-async def _startup():
-    # Decay streaming-client failure scores so transient errors don't
-    # permanently remove a bot from the rotation.
-    try:
-        asyncio.create_task(decay_client_failures())
-    except NameError:
-        pass
 
 
 # Public routes (no authentication)
@@ -376,24 +364,6 @@ async def export_media_m3u_playlist(
     return await export_m3u_playlist_api(tmdb_id, db_index, media_type, season, episode, quality_id, token)
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @app.post("/api/admin/tools/caption-helper")
 async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(require_auth)):
     return await generate_batch_captions_api(payload)
@@ -401,16 +371,6 @@ async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(requ
 @app.get("/api/media/anime/anilist/search")
 async def search_anilist_endpoint(query: str, year: int | None = Query(None), _: bool = Depends(require_auth)):
     return await search_anilist_api(query, year)
-
-
-
-
-
-
-
-
-
-
 
 
 @app.get("/api/system/workloads")
@@ -423,7 +383,6 @@ async def get_workloads(_: bool = Depends(require_auth)):
 @app.get("/api/system/stats")
 async def get_system_stats(_: bool = Depends(require_auth)):
     return await get_system_stats_api()
-
 
 
 @app.get("/api/admin/dead-links")
@@ -513,22 +472,6 @@ async def remove_subtitle_route(payload: dict, _: bool = Depends(require_auth)):
     return await remove_subtitle_api(payload)
 
 
-# Custom catalog management
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # Settings
@@ -552,8 +495,6 @@ async def formatter_preview(payload: dict, _: bool = Depends(require_auth)):
     pv = build_parse_value(str(payload.get("filename") or "video.mkv"), 2_500_000_000, channel="My Channel",
                            meta={"queryType": "movie", "type": "movie"})
     return {"name": render(tpl["name"], pv), "description": render(tpl["description"], pv)}
-
-
 
 
 # The Nuvio app installs this add-on by itself
@@ -614,14 +555,12 @@ async def admin_health(_: bool = Depends(require_auth)):
     return await health_api()
 
 
-
 @app.get("/api/admin/setup-status")
 async def admin_setup_status(_: bool = Depends(require_auth)):
     return await setup_status_api()
 
 @app.get("/api/admin/backup/export")
 async def admin_backup_export(_: bool = Depends(require_auth)):
-    from fastapi.responses import JSONResponse
     data = await export_config_api()
     return JSONResponse(
         content=data,
@@ -630,7 +569,6 @@ async def admin_backup_export(_: bool = Depends(require_auth)):
 
 @app.get("/api/admin/backup/library")
 async def admin_backup_library(_: bool = Depends(require_auth)):
-    from fastapi.responses import StreamingResponse
     from Backend.helper.backup import export_library
     return StreamingResponse(
         export_library(), media_type="application/gzip",
@@ -745,7 +683,6 @@ async def tools_duplicates_purge(payload: dict | None = None, _: bool = Depends(
     return await purge_duplicates_api(payload)
 
 
-
 # The Nuvio app has these settings in its own window, so the web pages do not exist there
 if Telegram.APP_KEY:
     app.router.routes[:] = [r for r in app.router.routes if getattr(r, "response_class", None) is not HTMLResponse]
@@ -764,7 +701,6 @@ async def auth_exception_handler(request: Request, exc):
     # API / stream / WebDAV clients must receive a real 401, not an HTML login redirect.
     path = request.url.path or ""
     if path.startswith(("/dl/", "/sub/", "/stremio/", "/api/", "/thumb/", "/stream/stats")):
-        from fastapi.responses import JSONResponse
         detail = getattr(exc, "detail", "Unauthorized")
         headers = {}
         # Preserve WWW-Authenticate for WebDAV Basic auth prompts

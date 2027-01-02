@@ -14,7 +14,7 @@ from Backend.fastapi.routes import api_routes, stream_routes, stremio_routes
 from Backend.helper import custom_dl, database, session_auth, subtitles
 from Backend.helper.custom_dl import ByteStreamer
 from Backend.helper.database import Database
-from Backend.helper.encrypt import decode_string, encode_string
+from Backend.helper.encrypt import encode_string
 from Backend.helper.metadata import common
 from Backend.helper.personal import addon_token
 from Backend.helper.settings_manager import Settings, SettingsManager

@@ -20,7 +20,7 @@ def verify_password(password: str, stored: str) -> bool:
     if not stored:
         return False
     if not is_hashed(stored):
-        return hmac.compare_digest(password or "", stored)
+        return hmac.compare_digest((password or "").encode(), stored.encode())
     try:
         _, iterations, salt_hex, hash_hex = stored.split("$")
         digest = hashlib.pbkdf2_hmac("sha256", (password or "").encode(), bytes.fromhex(salt_hex), int(iterations))

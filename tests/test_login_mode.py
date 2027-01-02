@@ -2,14 +2,17 @@
 
 import asyncio
 import os
+import socket
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from mongomock_motor import AsyncMongoMockClient
-from pyrogram import raw
+from pyrogram import Client, raw
 from pyrogram.errors import (
     ApiIdInvalid,
     AuthKeyDuplicated,
@@ -336,12 +339,51 @@ def test_bot_tokens_can_be_added_and_removed(monkeypatch):
     assert use() == {"stopped": 1, "started": 0, "total_clients": 0}
 
 
+def test_the_helper_starts_and_stops_with_the_app(tmp_path):
+    """The real program: an update of pyrofork once broke it while every other test passed."""
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    env = {**os.environ, "LOGIN_MODE": "true", "APP_KEY": "k", "DATA_DIR": str(tmp_path), "PORT": str(port), "API_ID": "1", "API_HASH": "x"}
+    helper = subprocess.Popen([sys.executable, "-m", "Backend"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+    try:
+        for _ in range(120):
+            try:
+                answer = httpx.get(f"http://127.0.0.1:{port}/api/admin/stats", headers={"X-App-Key": "k"}, trust_env=False)
+                break
+            except httpx.TransportError:
+                assert helper.poll() is None, helper.stdout.read()
+                time.sleep(0.25)
+        assert answer.status_code == 200
+        helper.stdin.close()  # as when the app closes or crashes
+        helper.wait(timeout=20)
+    finally:
+        helper.kill()
+
+
+def test_updates_from_other_chats_are_dropped_before_they_are_read(monkeypatch):
+    monkeypatch.setattr(SettingsManager, "_current", Settings({"auth_channels": ["-1001234567890"]}))
+
+    async def run():
+        client = Client("test", api_id=1, api_hash="x", in_memory=True)
+        clients._drop_unwanted_updates(client)
+        queue = client.dispatcher.updates_queue
+        for channel in (1234567890, 2234567890):
+            queue.put_nowait((raw.types.UpdateDeleteChannelMessages(channel_id=channel, messages=[1], pts=1, pts_count=1), {}, {}))
+        queue.put_nowait(None)  # pyrogram's own sign to stop
+        return [queue.get_nowait() for _ in range(queue.qsize())]
+
+    kept, stop = asyncio.run(run())
+    assert kept[0].channel_id == 1234567890 and stop is None
+
+
 def test_the_app_has_no_web_pages():
-    code = ("from Backend.fastapi.main import app; "
-            "print(sorted(r.path for r in app.routes if r.path in ('/', '/login', '/admin/settings', '/api/admin/settings', '/dl/{token}/{id}/{name}')))")
+    code = ("from fastapi.testclient import TestClient; from Backend.fastapi.main import app; c = TestClient(app, headers={'X-App-Key': 'k'}); "
+            "print([c.get(p, follow_redirects=False).status_code for p in ('/', '/login', '/admin/settings', '/api/admin/settings', '/dl/x/y/z')])")
     answer = subprocess.run([sys.executable, "-c", code], env={**os.environ, "LOGIN_MODE": "true", "APP_KEY": "k"},
                             capture_output=True, text=True)
-    assert "['/api/admin/settings', '/api/admin/settings', '/dl/{token}/{id}/{name}', '/dl/{token}/{id}/{name}']" in answer.stdout, answer.stderr
+    # 503: the library is not open yet
+    assert "[404, 404, 404, 200, 503]" in answer.stdout, answer.stdout + answer.stderr
 
 
 def test_only_files_in_ticked_chats_are_read(monkeypatch):

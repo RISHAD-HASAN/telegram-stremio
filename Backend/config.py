@@ -4,11 +4,6 @@ from dotenv import load_dotenv
 
 load_dotenv(path.join(path.dirname(path.dirname(__file__)), "config.env"))
 
-# Home of this project: default source for the version check and the updater
-PROJECT_REPO = "https://github.com/RISHAD-HASAN/telegram-stremio"
-PROJECT_BRANCH = "master"
-
-
 def _int_env(key: str, default: int = 0) -> int:
     try:
         return int((getenv(key) or "").strip())
@@ -54,9 +49,6 @@ class Telegram:
     BASE_URL                      = getenv("BASE_URL", "").rstrip("/")
     ADMIN_USERNAME                = getenv("ADMIN_USERNAME", "admin")
     ADMIN_PASSWORD                = getenv("ADMIN_PASSWORD", "admin")
-    HTTP_PROXY_URL                = getenv("HTTP_Proxy_URL", "")
-
-    # WebDAV (optional env fallback; prefer Settings page)
 
 
 # Required settings that are missing or unusable, as messages for the person setting up

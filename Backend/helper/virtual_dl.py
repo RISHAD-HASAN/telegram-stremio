@@ -57,11 +57,6 @@ async def resolve_virtual_parts(
     return parts, cum
 
 
-# Parts intersecting the virtual byte range [start, end]
-def parts_overlapping_range(parts: List[Dict], start: int, end: int) -> List[Dict]:
-    return [p for p in parts if not (p["cum_start"] + p["size"] - 1 < start or p["cum_start"] > end)]
-
-
 # Yield bytes across the virtual range [start, end], transparently spanning parts
 async def virtual_stream_generator(
     parts: List[Dict],

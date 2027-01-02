@@ -232,6 +232,9 @@ def _content_disposition(file_name, disposition="inline"):
 
 # Build the shared streaming response headers and status code
 def _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size):
+    # The uploader chose the type: as text/html a file would run as a page of this server
+    if not re.fullmatch(r"(video|audio)/[a-zA-Z0-9.+-]+", mime_type or ""):
+        mime_type = "application/octet-stream"
     headers = {
         "Content-Type": mime_type,
         "Content-Disposition": _content_disposition(file_name),
@@ -493,7 +496,6 @@ def range_to_chunk_args(start: int, end: int, chunk_size: int = 1024 * 1024) -> 
     }
 
 
-
 # Seek requests fetch in smaller pieces so the first frame lands faster;
 # linear playback keeps 1 MiB pieces for throughput. A seek within the first
 # one gets that piece too, as it is still in memory.
@@ -731,7 +733,6 @@ async def db_zip_media_streamer(request: Request, parts_payload: list, token: st
 # Live and recent stream telemetry
 @router.get("/stream/stats")
 async def get_stream_stats(_: bool = Depends(require_auth)):
-    now = time.time()
     active = [
         {
             "stream_id": sid,

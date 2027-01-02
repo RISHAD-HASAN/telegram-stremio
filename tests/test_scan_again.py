@@ -532,7 +532,7 @@ def test_an_older_part_from_the_receiver_changes_and_deletes_nothing(monkeypatch
 
     client.get_messages = get_messages
     for name, value in {"db": db, "metadata": metadata, "_ensure_process_file": lambda: None,
-                        "is_skip_channel": lambda m: False, "is_repost": lambda m: False,
+                        "is_skip_channel": lambda m: False,
                         "apply_video_thumb_to_metadata": lambda *a: None, "_seen_events": {},
                         "extract_default_id": lambda caption: "tt1"}.items():
         monkeypatch.setattr(receiver, name, value)

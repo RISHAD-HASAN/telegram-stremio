@@ -247,7 +247,7 @@ class ScanManager:
         return pool or [primary]
 
     async def _stream_ids_exist_bulk(self, channel: int, msg_ids) -> set:
-        """Existing msg_ids (for this channel) among msg_ids — one query per
+        """Existing msg_ids (for this channel) among msg_ids — two queries per
         storage collection instead of up to four per file. Mirrors
         _stream_id_exists. Stored ``telegram`` is a LIST of quality entries,
         each carrying its own ``id`` and optional ``parts`` — iterate the
@@ -264,17 +264,12 @@ class ScanManager:
         hash_to_id = {enc: mid for mid, enc in zip(ids, encoded) if isinstance(enc, str)}
         id_set = set(ids)
 
-        def _collect_ids(qualities):
-            for q in qualities or []:
-                if isinstance(q, dict):
-                    h = q.get("id")
-                    if h in hash_to_id:
-                        found.add(hash_to_id[h])
-
-        def _collect_parts(qualities):
+        def _collect(qualities):
             for q in qualities or []:
                 if not isinstance(q, dict):
                     continue
+                if q.get("id") in hash_to_id:
+                    found.add(hash_to_id[q["id"]])
                 for part in q.get("parts") or []:
                     if part.get("chat_id") == channel and int(part.get("msg_id", 0) or 0) in id_set:
                         found.add(int(part["msg_id"]))
@@ -283,20 +278,18 @@ class ScanManager:
             storage = db.dbs.get(f"storage_{i}")
             if storage is None:
                 continue
-            if hash_to_id:
-                hashes = list(hash_to_id)
-                async for doc in storage["movie"].find({"telegram.id": {"$in": hashes}}, {"telegram.id": 1}):
-                    _collect_ids(doc.get("telegram"))
-                async for doc in storage["tv"].find({"seasons.episodes.telegram.id": {"$in": hashes}}, {"seasons.episodes.telegram.id": 1}):
-                    for season in doc.get("seasons") or []:
-                        for ep in season.get("episodes") or []:
-                            _collect_ids(ep.get("telegram"))
-            async for doc in storage["movie"].find({"telegram.parts": {"$elemMatch": {"chat_id": channel, "msg_id": {"$in": ids}}}}, {"telegram.parts": 1}):
-                _collect_parts(doc.get("telegram"))
-            async for doc in storage["tv"].find({"seasons.episodes.telegram.parts": {"$elemMatch": {"chat_id": channel, "msg_id": {"$in": ids}}}}, {"seasons.episodes.telegram.parts": 1}):
-                for season in doc.get("seasons") or []:
-                    for ep in season.get("episodes") or []:
-                        _collect_parts(ep.get("telegram"))
+            for collection, path in (("movie", "telegram"), ("tv", "seasons.episodes.telegram")):
+                # Login mode's library has no indexes, and is quicker to read once than to search for 200 ids
+                queries = [{}] if Telegram.LOGIN_MODE else [
+                    {f"{path}.id": {"$in": list(hash_to_id)}},
+                    {f"{path}.parts": {"$elemMatch": {"chat_id": channel, "msg_id": {"$in": ids}}}},
+                ]
+                for query in queries:
+                    async for doc in storage[collection].find(query, {f"{path}.id": 1, f"{path}.parts": 1}):
+                        _collect(doc.get("telegram"))
+                        for season in doc.get("seasons") or []:
+                            for ep in season.get("episodes") or []:
+                                _collect(ep.get("telegram"))
         return found
 
     async def start(self, client, channels: List[str], mode: str = "scan") -> Dict[str, Any]:
@@ -791,7 +784,6 @@ class ScanManager:
             return
 
         title_clean = finalize_media_name(title, bool(metadata_info.get('group_key')))
-        encoded = metadata_info.get("encoded_string") or await encode_string({"chat_id": channel_int, "msg_id": msg_id})
         # Thumbnails are generated on demand by /thumb; fetching them per file slows bulk scans.
 
         insert_status: dict = {}

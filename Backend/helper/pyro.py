@@ -2,7 +2,6 @@ from pyrogram.file_id import FileId
 from typing import Optional
 from Backend.logger import LOGGER
 from Backend import __version__, now, timezone
-from Backend.helper.settings_manager import SettingsManager
 from Backend.helper.exceptions import FileNotFound
 from aiofiles import open as aiopen
 from aiofiles.os import path as aiopath, remove as aioremove
@@ -194,18 +193,6 @@ async def restart_notification():
 
     except Exception as e:
         LOGGER.error(f"Error in restart_notification: {e}")
-
-
-VIDEO_EXTENSIONS = (
-    '.mkv', '.mp4', '.avi', '.ts', '.m4v', '.mov', '.wmv', '.webm',
-    '.flv', '.m2ts', '.mpg', '.mpeg', '.3gp', '.ogv', '.divx', '.vob',
-)
-
-def has_video_extension(filename: str) -> bool:
-    if not filename:
-        return False
-    fn_lower = filename.lower()
-    return any(fn_lower.endswith(ext) for ext in VIDEO_EXTENSIONS)
 
 
 # Bot commands (stats, log and restart moved to the web app)

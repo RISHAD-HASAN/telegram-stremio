@@ -174,14 +174,6 @@ def year_from_str(year_val) -> int:
     return int(m.group(1)) if m else 0
 
 
-def strip_symbols(text: str) -> str:
-    if not text:
-        return ""
-    text = _APOSTROPHE_RE.sub("", text)
-    text = _SYMBOL_STRIP_RE.sub(" ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
 _YEAR_TAG_RE = re.compile(r"\s*\(((?:19|20)\d{2})\)\s*$")
 
 
@@ -406,25 +398,6 @@ def split_default_id(default_id) -> tuple:
     return None, None, False, False
 
 
-def empty_payload_base() -> dict:
-    return {
-        "tmdb_id": None,
-        "imdb_id": None,
-        "title": "",
-        "year": 0,
-        "rate": 0,
-        "description": "",
-        "poster": "",
-        "backdrop": "",
-        "logo": "",
-        "cast": [],
-        "runtime": "",
-        "genres": [],
-        "original_language": None,
-        "origin_country": [],
-    }
-
-
 def ensure_media_ids(payload: dict, *, seed: str = "") -> dict:
     """Guarantee usable integer tmdb_id and string imdb_id for DB / Stremio / admin UI.
 
@@ -474,21 +447,6 @@ def ensure_media_ids(payload: dict, *, seed: str = "") -> dict:
     payload["tmdb_id"] = int(tmdb)
     payload["imdb_id"] = imdb
     return payload
-
-
-def coerce_int_id(value, default=None):
-    """Parse query/path tmdb_id that may arrive as 'null' / '' / None."""
-    if value is None:
-        return default
-    if isinstance(value, int):
-        return value
-    s = str(value).strip()
-    if not s or s.lower() in ("null", "none", "undefined"):
-        return default
-    try:
-        return int(float(s))  # tolerate "123.0"
-    except (TypeError, ValueError):
-        return default
 
 
 def logo_from_imdb(imdb_id: str | None) -> str:

@@ -92,20 +92,6 @@ def build_userbot(session_string: str):
     return Userbot
 
 
-# Resolve the bot's public t.me URL from cached username/me
-def get_streambot_url() -> str:
-    try:
-        username = getattr(StreamBot, "username", None)
-        if not username:
-            me = getattr(StreamBot, "me", None)
-            username = getattr(me, "username", None) if me else None
-        if username:
-            return f"https://t.me/{username}"
-    except Exception:
-        pass
-    return "https://t.me/"
-
-
 # Per-client workload map ({botN: load}), busiest first; {} when idle
 def work_loads_summary() -> dict:
     if not work_loads:
@@ -114,9 +100,3 @@ def work_loads_summary() -> dict:
         f"bot{c + 1}": load
         for c, (_, load) in enumerate(sorted(work_loads.items(), key=lambda x: x[1], reverse=True))
     }
-
-
-if Userbot is not None:
-    work_loads[USERBOT_CLIENT_INDEX] = 0
-    client_failures[USERBOT_CLIENT_INDEX] = 0
-    client_avg_mbps[USERBOT_CLIENT_INDEX] = 0.0

@@ -1,3 +1,4 @@
+import ipaddress
 import time
 from datetime import datetime, timedelta
 
@@ -112,13 +113,20 @@ def parse_device(user_agent: str) -> str:
 
 
 async def lookup_ip(ip: str) -> dict:
-    if not ip or ip.startswith(("127.", "10.", "192.168.", "172.")) or ip in ("::1", "localhost"):
-        return {"country": "Local", "country_code": "", "city": "", "isp": "", "proxy": False}
+    unknown = {"country": "", "country_code": "", "city": "", "isp": "", "proxy": False}
+    if not ip or ip == "localhost":
+        return {**unknown, "country": "Local"}
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:  # a visitor can send anything as its address, and it goes into the link below
+        return unknown
+    if address.is_private:
+        return {**unknown, "country": "Local"}
     now = time.time()
     cached = _IP_CACHE.get(ip)
     if cached and now - cached[1] < _IP_TTL:
         return cached[0]
-    data = {"country": "", "country_code": "", "city": "", "isp": "", "proxy": False}
+    data = unknown
     try:
         async with httpx.AsyncClient(timeout=6) as client:
             resp = await client.get(
@@ -202,7 +210,6 @@ async def get_activity_overview(page: int = 1, per_page: int = 5) -> dict:
     coll = db.dbs["tracking"]["user_activity"]
 
     playing = {}
-    now_ts = time.time()
     for info in ACTIVE_STREAMS.values():
         meta = info.get("meta", {}) or {}
         tok = meta.get("token")

@@ -86,8 +86,8 @@ The offline write path is not safe for a real library:
   * its backup file is written after the changes and lists what was added,
     not the documents as they were.
 
-Run without --apply to get the report, then correct the entries on the server:
-see "When the match is wrong" in docs/usage.md."""
+Run without --apply to get the report, then correct the entries on the
+Media page of the server."""
 
 # ---------------------------------------------------------------------------
 # Load environment from config.env if present (no hard failure if missing)
@@ -1890,7 +1890,7 @@ def _compact_ranges(numbers: list[int]) -> str:
 
 
 def load_records_from_tsv(dump_path: str) -> list[dict]:
-    """Load records from dump_all_filenames.py TSV output (or a JSONL Telegram dump)."""
+    """Load records from a tab-separated list of names, or from the JSONL of dump_tg_filenames.py --full."""
     dump_path = _safe_path(dump_path, "--dump", must_exist=True)
     if _looks_like_jsonl(dump_path):
         return load_records_from_jsonl(dump_path)
@@ -2370,8 +2370,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--dump", default=None,
-        help="Path to filenames_report.txt TSV dump from dump_all_filenames.py, "
-             "or a Telegram channel dump in JSONL (one JSON object per line with "
+        help="Path to a tab-separated filenames_report.txt, "
+             "or the tg_dump.jsonl of dump_tg_filenames.py --full (one JSON object per line with "
              "msg_id / file_name / caption / size / width / height / duration).",
     )
     parser.add_argument(

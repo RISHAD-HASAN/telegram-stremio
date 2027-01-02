@@ -48,8 +48,6 @@ _DEFAULTS: Dict[str, Any] = {
     "admin_username": "admin",
     "admin_password": "admin",
     "session_secret": "",
-    # Empty: the self-update is opt-in. The version check falls back to
-    # PROJECT_REPO / PROJECT_BRANCH on its own.
     "multi_tokens": [],
     "extra_databases": [],
     "anime_channels": [],
@@ -291,13 +289,6 @@ class SettingsManager:
             LOGGER.info("SettingsManager: generated and stored a new persistent session secret.")
 
         LOGGER.info("SettingsManager: settings loaded successfully.")
-
-    # Reload settings from DB (call after an external change)
-    @classmethod
-    async def reload(cls, db) -> None:
-        raw = await db.get_settings()
-        if raw:
-            cls._current = Settings(raw)
 
     # Current snapshot (empty defaults if uninitialised)
     @classmethod

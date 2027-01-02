@@ -137,7 +137,7 @@ def test_a_failed_import_caches_nothing_and_is_retried(monkeypatch, is_bot, erro
 
 
 def test_own_dc_needs_no_import(monkeypatch):
-    telegram = Telegram(monkeypatch)
+    Telegram(monkeypatch)
 
     async def run():
         client = quiet(bot())

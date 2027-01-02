@@ -119,7 +119,6 @@ async def edit_message(chat_id: int, msg_id: int, new_caption: str):
         LOGGER.error(f"Error while editing message {msg_id} in {chat_id}: every bot failed and no usable Userbot fallback")
 
 
-
 async def _userbot_edit(chat_id: int, msg_id: int, new_caption: str):
     global _userbot_session_dead
     try:
@@ -180,7 +179,6 @@ async def delete_messages_batch(chat_id: int, msg_ids: List[int]):
             )
 
         await sleep(1)
-
 
 
 async def _delete_chunk(client, client_label: str, chat_id: int, msg_ids: List[int]) -> List[int]:

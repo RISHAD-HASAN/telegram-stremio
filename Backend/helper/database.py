@@ -1,6 +1,6 @@
 import re
 from asyncio import Lock, create_task, sleep
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -68,7 +68,6 @@ class Database:
         self.dbs: Dict[str, motor.motor_asyncio.AsyncIOMotorDatabase] = {}
 
         self.current_db_index = 1
-        self._warned_no_pipeline_updates = False
 
     async def connect(self):
         if len(self.db_uris) < 2:
@@ -193,26 +192,9 @@ class Database:
             LOGGER.error(f"Database.save_settings error: {e}")
             return False
 
-    async def get_catalog_order(self) -> List[str]:
-        doc = await self.dbs["tracking"]["state"].find_one({"_id": "catalog_order"})
-        return list((doc or {}).get("order", []))
-
     async def get_hidden_catalogs(self) -> List[str]:
         doc = await self.dbs["tracking"]["state"].find_one({"_id": "catalog_hidden"})
         return list((doc or {}).get("keys", []))
-
-    async def save_hidden_catalogs(self, keys: List[str]) -> None:
-        await self.dbs["tracking"]["state"].update_one(
-            {"_id": "catalog_hidden"}, {"$set": {"keys": [str(x) for x in keys]}}, upsert=True)
-
-    async def save_catalog_order(self, order: List[str]) -> bool:
-        await self.dbs["tracking"]["state"].update_one(
-            {"_id": "catalog_order"},
-            {"$set": {"order": [str(x) for x in (order or [])]}},
-            upsert=True,
-        )
-        return True
-
 
     async def connect_storage_db(self, uri: str, index: int) -> bool:
         try:
@@ -1118,7 +1100,7 @@ class Database:
 
         # Escape user input: a raw "(" or "[" would otherwise make MongoDB
         # reject the regex and return a 500.
-        pattern = ".*" + ".*".join(re.escape(w) for w in words) + ".*"
+        pattern = ".*".join(re.escape(w) for w in words)
         regex_query = {"$regex": pattern, "$options": "i"}
 
         searchable_fields = {
@@ -1338,46 +1320,6 @@ class Database:
             if document:
                 return document, db_index
         return None
-
-    async def get_documents(self, refs: List[Dict[str, Any]], projection: Optional[dict] = None) -> List[Dict[str, Any]]:
-        if not refs:
-            return []
-
-        groups: Dict[Tuple[int, str], List[int]] = {}
-        normalized: List[Tuple[int, str, int]] = []
-        for ref in refs:
-            try:
-                tmdb_id = int(ref.get("tmdb_id"))
-                db_index = int(ref.get("db_index", 1))
-            except (TypeError, ValueError):
-                continue
-            collection_name = self._collection_for(ref.get("media_type", "movie"))
-            groups.setdefault((db_index, collection_name), []).append(tmdb_id)
-            normalized.append((db_index, collection_name, tmdb_id))
-
-        lookup: Dict[Tuple[int, str, int], Dict[str, Any]] = {}
-        for (db_index, collection_name), ids in groups.items():
-            db_key = f"storage_{db_index}"
-            if db_key not in self.dbs:
-                continue
-            try:
-                cursor = self.dbs[db_key][collection_name].find({"tmdb_id": {"$in": ids}}, projection)
-                async for document in cursor:
-                    document = convert_objectid_to_str(document)
-                    try:
-                        key = (db_index, collection_name, int(document.get("tmdb_id")))
-                    except (TypeError, ValueError):
-                        continue
-                    lookup[key] = document
-            except Exception as e:
-                LOGGER.error(f"get_documents batch fetch failed for {db_key}/{collection_name}: {e}")
-
-        ordered: List[Dict[str, Any]] = []
-        for key in normalized:
-            document = lookup.get(key)
-            if document is not None:
-                ordered.append(document)
-        return ordered
 
     @_changes_library
     async def update_document(
@@ -1720,45 +1662,25 @@ class Database:
                                 
         return dead_links
 
-    # Stream Analytics
-
+    # Add a finished stream to what the panel shows about its user
     async def log_stream_stats(self, stats: dict) -> None:
-        # Persist a finished-stream record to the tracking DB for analytics
         try:
-            record = {
-                "stream_id":   stats.get("stream_id"),
-                "msg_id":      stats.get("msg_id"),
-                "chat_id":     stats.get("chat_id"),
-                "dc_id":       stats.get("dc_id"),
-                "title":       stats.get("meta", {}).get("title"),  # Added title
-                "user_name":   stats.get("meta", {}).get("user_name"),
-                "token":       stats.get("meta", {}).get("token"),
-                "client_index": stats.get("client_index"),
-                "total_bytes": stats.get("total_bytes", 0),
-                "duration_sec": round(stats.get("duration", 0.0), 2),
-                "avg_mbps":    round(stats.get("avg_mbps", 0.0), 3),
-                "peak_mbps":   round(stats.get("peak_mbps", 0.0), 3),
-                "status":      stats.get("status", "finished"),
-                "parallelism": stats.get("parallelism"),
-                "chunk_size":  stats.get("chunk_size"),
-                "logged_at":   datetime.now(timezone.utc),
-            }
-            await self.dbs["tracking"]["stream_analytics"].insert_one(record)
-            token = record["token"]
+            meta = stats.get("meta", {})
+            token = meta.get("token")
             if token:
-                end_ts = stats.get("end_ts") or record["logged_at"].timestamp()
+                end_ts = stats.get("end_ts") or datetime.now(timezone.utc).timestamp()
                 activity = {
                     "last_active": {"$max": ["$last_active", datetime.fromtimestamp(end_ts, timezone.utc)]},
                     "streams": {"$add": [{"$ifNull": ["$streams", 0]}, 1]},
                 }
-                if title := record["title"]:
+                if title := meta.get("title"):
                     # An older stream can reach analytics after a slow title lookup.
                     last_title_end = {"$ifNull": ["$last_title_end_ts", 0]}
                     activity["last_title"] = {
                         "$cond": [{"$gte": [end_ts, last_title_end]}, {"$literal": title}, "$last_title"],
                     }
                     activity["last_title_end_ts"] = {"$max": [end_ts, last_title_end]}
-                if user_name := record["user_name"]:
+                if user_name := meta.get("user_name"):
                     activity["name"] = {"$literal": user_name}
                 try:
                     await self.dbs["tracking"]["user_activity"].update_one(
@@ -1767,117 +1689,15 @@ class Database:
                 except OperationFailure:
                     # MongoDB older than 4.2: no pipeline updates, so write the plain fields.
                     plain = {"last_active": datetime.fromtimestamp(end_ts, timezone.utc)}
-                    if record["title"]:
-                        plain["last_title"] = record["title"]
-                    if record["user_name"]:
-                        plain["name"] = record["user_name"]
+                    if title:
+                        plain["last_title"] = title
+                    if user_name:
+                        plain["name"] = user_name
                     await self.dbs["tracking"]["user_activity"].update_one(
                         {"_id": token}, {"$set": plain, "$inc": {"streams": 1}}, upsert=True
                     )
         except Exception as e:
             LOGGER.warning(f"Stream analytics log failed: {e}")
-
-    async def get_stream_analytics(self, limit: int = 200) -> dict:
-        # Return summary stats + recent stream records from the tracking DB
-        try:
-            col = self.dbs["tracking"]["stream_analytics"]
-
-            # Aggregate totals
-            pipeline = [
-                {"$group": {
-                    "_id": None,
-                    "total_streams":     {"$sum": 1},
-                    "total_bytes":       {"$sum": "$total_bytes"},
-                    "avg_speed":         {"$avg": "$avg_mbps"},
-                    "peak_speed":        {"$max": "$peak_mbps"},
-                    "avg_duration":      {"$avg": "$duration_sec"},
-                }},
-            ]
-            agg = await col.aggregate(pipeline).to_list(1)
-            summary = agg[0] if agg else {}
-            summary.pop("_id", None)
-
-            # Per-client breakdown
-            per_client_pipeline = [
-                {"$group": {
-                    "_id":          "$client_index",
-                    "streams":      {"$sum": 1},
-                    "avg_mbps":     {"$avg": "$avg_mbps"},
-                    "peak_mbps":    {"$max": "$peak_mbps"},
-                    "total_bytes":  {"$sum": "$total_bytes"},
-                }},
-                {"$sort": {"_id": 1}},
-            ]
-            per_client = await col.aggregate(per_client_pipeline).to_list(None)
-            for row in per_client:
-                row["client_index"] = row.pop("_id")
-                row["avg_mbps"]     = round(row.get("avg_mbps", 0), 3)
-                row["peak_mbps"]    = round(row.get("peak_mbps", 0), 3)
-
-            # Recent records (newest first)
-            recent_cursor = col.find(
-                {},
-                {"_id": 0, "stream_id": 1, "client_index": 1, "dc_id": 1,
-                 "total_bytes": 1, "duration_sec": 1, "avg_mbps": 1,
-                 "peak_mbps": 1, "status": 1, "logged_at": 1, "title": 1}
-            ).sort("logged_at", DESCENDING).limit(limit)
-            recent = await recent_cursor.to_list(None)
-            for r in recent:
-                if "logged_at" in r and r["logged_at"] is not None:
-                    ts = r["logged_at"]
-                    if getattr(ts, "tzinfo", None) is None:
-                        ts = ts.replace(tzinfo=timezone.utc)
-                    r["logged_at"] = ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
-            # Most-streamed titles
-            top_titles = await col.aggregate([
-                {"$match": {"title": {"$nin": [None, ""]}}},
-                {"$group": {"_id": "$title", "streams": {"$sum": 1}, "total_bytes": {"$sum": "$total_bytes"}}},
-                {"$sort": {"streams": -1}},
-                {"$limit": 8},
-            ]).to_list(None)
-            for r in top_titles:
-                r["title"] = r.pop("_id")
-
-            # Heaviest viewers (by data transferred)
-            top_users = await col.aggregate([
-                {"$match": {"user_name": {"$nin": [None, ""]}}},
-                {"$group": {"_id": "$user_name", "streams": {"$sum": 1}, "total_bytes": {"$sum": "$total_bytes"}}},
-                {"$sort": {"total_bytes": -1}},
-                {"$limit": 8},
-            ]).to_list(None)
-            for r in top_users:
-                r["user"] = r.pop("_id")
-
-            # Streams & data per day (last 14 days, chronological)
-            per_day = await col.aggregate([
-                {"$group": {
-                    "_id": {"$dateToString": {"format": "%Y-%m-%d", "date": "$logged_at"}},
-                    "streams": {"$sum": 1},
-                    "total_bytes": {"$sum": "$total_bytes"},
-                }},
-                {"$sort": {"_id": -1}},
-                {"$limit": 14},
-            ]).to_list(None)
-            for r in per_day:
-                r["date"] = r.pop("_id")
-            per_day.reverse()
-
-            distinct_users = await col.distinct("user_name")
-            summary["active_users"] = len([u for u in distinct_users if u and u != "Unknown"])
-
-            return {
-                "summary":    summary,
-                "per_client": per_client,
-                "top_titles": top_titles,
-                "top_users":  top_users,
-                "per_day":    per_day,
-                "recent":     recent,
-            }
-        except Exception as e:
-            LOGGER.error(f"get_stream_analytics error: {e}")
-            return {"summary": {}, "per_client": [], "top_titles": [], "top_users": [], "per_day": [], "recent": []}
-
 
     async def _merge_telegram_lists(self, primary: List[dict], secondary: List[dict]) -> List[dict]:
         merged = list(primary or [])
@@ -2037,58 +1857,3 @@ class Database:
 
         updated_doc = await collection.find_one({"_id": source_id})
         return convert_objectid_to_str(updated_doc) if updated_doc else None
-
-    # ----- Anime franchises (watch order) -----
-    # A franchise lives in the tracking database, like a custom catalog, and points at
-    # titles by media_type + tmdb_id (+ db_index). Nothing is added to the titles.
-
-    # Every title that is anime or carries an AniList / MAL id, across the storage databases
-    async def list_anime_titles(self) -> List[dict]:
-        query = {"$or": [{"is_anime": True}, {"anilist_id": {"$gt": 0}}, {"mal_id": {"$gt": 0}}]}
-        projection = {"tmdb_id": 1, "title": 1, "release_year": 1, "anilist_id": 1, "mal_id": 1, "is_anime": 1}
-        titles: List[dict] = []
-        for index in range(1, self.current_db_index + 1):
-            storage = self.dbs.get(f"storage_{index}")
-            if storage is None:
-                continue
-            for media_type in ("tv", "movie"):
-                async for doc in storage[media_type].find(query, projection):
-                    try:
-                        tmdb_id = int(doc.get("tmdb_id"))
-                    except (TypeError, ValueError):
-                        continue
-                    titles.append({
-                        "media_type": media_type,
-                        "tmdb_id": tmdb_id,
-                        "db_index": index,
-                        "title": doc.get("title") or "Untitled",
-                        "year": doc.get("release_year"),
-                        "release_year": doc.get("release_year"),
-                        "anilist_id": doc.get("anilist_id") or None,
-                        "mal_id": doc.get("mal_id") or None,
-                    })
-        titles.sort(key=lambda t: (t["media_type"], t["tmdb_id"], t["db_index"]))
-        return titles
-
-    # AniList relations read during detection, so nothing asks AniList at playback time
-    async def get_anilist_relations(self, max_age: Optional[timedelta] = None) -> Dict[int, List[dict]]:
-        query: Dict[str, Any] = {}
-        if max_age is not None:
-            query["fetched_at"] = {"$gte": datetime.utcnow() - max_age}
-        found: Dict[int, List[dict]] = {}
-        async for doc in self.dbs["tracking"]["anilist_relations"].find(query):
-            try:
-                found[int(doc["_id"])] = list(doc.get("relations") or [])
-            except (TypeError, ValueError):
-                continue
-        return found
-
-    async def save_anilist_relations(self, relations: Dict[int, List[dict]]) -> None:
-        now = datetime.utcnow()
-        for anilist_id, rows in relations.items():
-            await self.dbs["tracking"]["anilist_relations"].replace_one(
-                {"_id": int(anilist_id)},
-                {"_id": int(anilist_id), "relations": list(rows or []), "fetched_at": now},
-                upsert=True,
-            )
-

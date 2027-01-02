@@ -893,18 +893,6 @@ async def _resolve_series_art(payload: dict, tvdb_id, tmdb_id) -> dict:
     return payload
 
 
-async def _enrich_from_tvdb(
-    payload: dict,
-    tvdb_id: int,
-    season_number: int,
-    episode_number: int,
-    *,
-    absolute_hint: int | None = None,
-) -> dict:
-    """Thin wrapper: series art is handled by _resolve_series_art."""
-    return await _resolve_series_art(payload, tvdb_id, payload.get("tmdb_id"))
-
-
 def _find_anizip_episode(episodes: dict, season, episode, absolute: bool) -> dict:
     """Locate the ani.zip episode entry for an absolute or S/E number.
 

@@ -3,7 +3,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 
 import PTN
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -11,14 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from Backend import __version__, db
 from Backend.config import Telegram
 from Backend.helper.database import META_PROJECTION
-from Backend.helper.auto_catalog import catalog_sort_key
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.analytics import client_ip_from, record_client
 from Backend.helper.edl import prepare
 from Backend.helper.personal import addon_token, addon_url, resolve_token
-from Backend.helper.encrypt import encode_string
 from Backend.helper.fanart import fanart_artwork
-from Backend.helper.metadata.providers.cinemeta import get_detail, get_season
+from Backend.helper.metadata.providers.cinemeta import get_detail
 from Backend.helper.metadata.page_numbers import library_number, not_on_page
 from Backend.helper.metadata import resolve_cover_url, COMBINED_SEASON, COMBINED_EPISODE_BASE, tmdb_api_key, get_tmdb_client, format_tmdb_image
 from Backend.helper.split_files import parse_combined_episodes, combined_name_key
@@ -510,14 +508,6 @@ def get_resolution_priority(stream_name: str) -> int:
     return 1
 
 
-
-# Canonical quality label used by per-token quality filtering
-def stream_res_label(stream_name: str) -> str:
-    return {2160: "4K", 1080: "1080p", 720: "720p", 480: "480p", 360: "360p"}.get(
-        get_resolution_priority(stream_name), "other"
-    )
-
-
 # Names of the two built-in catalogs: (newest first, best rated first).
 # Nuvio and Stremio title a home row "<catalog name> - Movie" without the addon's name,
 # so the name says whose library it is ("Popular - Movie" is also Cinemeta's). With a
@@ -582,7 +572,6 @@ async def get_manifest(token: str, token_data: dict = Depends(resolve_token)):
                 "extraSupported": ["genre", "skip", "search"]
             }
         ]
-
 
 
     addon_name = ADDON_NAME
@@ -981,11 +970,6 @@ async def build_nuvio_collection_data(token: str, collection_type: str = "full",
             folder_copy["catalogSources"] = catalog_sources
             cleaned_ott_folders.append(folder_copy)
     ott_collection["folders"] = cleaned_ott_folders
-
-    # =========================================================================
-    # 03 ✦ FRANCHISES & UNIVERSES (Curated Sagas - Kaoxt The-Kollection)
-    # =========================================================================
-    franchise_folders = []
 
     # =========================================================================
     # 04 ✦ REGIONAL & SPOTLIGHT (Languages + Seasonal)
@@ -1533,7 +1517,6 @@ async def get_streams(
             "season": season_num, "episode": episode_num,
         }
         # Own-bot streaming was a per-user feature; this server uses its own bots
-        via = None
         for quality in media_details.get("telegram", []):
             numbers = {p.get("part_number") or 0 for p in quality.get("parts") or []}
             if len(numbers) > 1 and (min(numbers) > 1 or max(numbers) - min(numbers) >= len(numbers)):
@@ -1587,15 +1570,14 @@ async def get_streams(
     if not streams:
         return {"streams": []}
 
-    ascending = False
     if is_combined:
         streams.sort(key=lambda s: s.get("episode_start", 0))
         streams.sort(key=lambda s: s.get("name_key", ""))
-        streams.sort(key=lambda s: get_resolution_priority(s.get("sort_name", s.get("name", ""))), reverse=not ascending)
+        streams.sort(key=lambda s: get_resolution_priority(s.get("sort_name", s.get("name", ""))), reverse=True)
     else:
         streams.sort(
             key=lambda s: (get_resolution_priority(s.get("sort_name", s.get("name", ""))), s.get("size_bytes", 0)),
-            reverse=not ascending
+            reverse=True
         )
     name_count: dict = {}
     for s in streams:

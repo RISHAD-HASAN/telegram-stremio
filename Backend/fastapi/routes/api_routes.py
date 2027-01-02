@@ -6,7 +6,7 @@ import re
 import secrets
 import signal
 from time import time
-from typing import Any, Dict, Optional
+from typing import Optional
 from urllib.parse import quote
 
 from fastapi import HTTPException, Query, Request, Response
@@ -17,15 +17,14 @@ from pyrogram.types import ChatPrivileges
 
 import Backend
 from Backend import StartTime, __version__, db
-from Backend.fastapi.routes.stream_routes import _get_streamer, _streamer_by_client
+from Backend.fastapi.routes.stream_routes import _get_streamer
 from Backend.config import Telegram
 from Backend.helper.analytics import get_activity_overview
 from Backend.helper.backup import export_config, import_config
 from Backend.helper.custom_dl import _speed_test_single_client, run_speed_test
 from Backend.helper.database import library_lock
 from Backend.helper.encrypt import decode_string, encode_string
-from Backend.helper.health import run_health_checks
-from Backend.helper.manual_add import extract_tg_channel_and_msg, resolve_telegram_message, stamp_caption_by_ref
+from Backend.helper.manual_add import resolve_telegram_message, stamp_caption_by_ref
 from Backend.helper.metadata import (
     adopt_other_kind_metadata,
     extract_default_id,
@@ -62,11 +61,7 @@ from Backend.logger import LOGGER
 import Backend.pyrofork.bot as botmod
 from Backend.pyrofork.bot import (
     StreamBot,
-    client_avg_mbps,
-    client_dc_map,
-    client_failures,
     multi_clients,
-    work_loads,
 )
 
 
@@ -442,42 +437,6 @@ async def speed_test_stream_api(
     )
 
 
-# Admin stats
-async def get_admin_stats_api() -> dict:
-    cache_size = sum(len(s._file_id_cache) for s in _streamer_by_client.values())
-
-    bot_stats = []
-    for client_index in multi_clients:
-        load = work_loads.get(client_index, 0)
-        failures = client_failures.get(client_index, 0)
-        mbps = client_avg_mbps.get(client_index, 0.0)
-
-        status = "healthy"
-        if failures > 5:
-            status = "degraded"
-        if failures > 15:
-            status = "failing"
-
-        bot_stats.append({
-            "client_index": client_index,
-            "display_name": "Userbot" if client_index < 0 else f"Bot {client_index + 1}",
-            "dc": client_dc_map.get(client_index),
-            "current_load": load,
-            "failures": failures,
-            "avg_mbps": round(mbps, 2),
-            "status": status
-        })
-
-    return {
-        "cache_size": cache_size,
-        "total_bots": len(multi_clients),
-        "bot_workloads": bot_stats
-    }
-
-
-# Clear the FileId cache across all active streamers
-
-
 # List dead links recorded in the DB
 async def get_dead_links_api() -> dict:
     try:
@@ -485,12 +444,6 @@ async def get_dead_links_api() -> dict:
         return {"status": "success", "data": dead_links}
     except Exception as e:
         return {"status": "error", "message": str(e)}
-
-
-# Recent stream analytics
-
-
-# Purge all stream analytics records
 
 
 _KIND_WORDS = {"movie": "movie", "tv": "series"}
@@ -896,58 +849,6 @@ def _normalize_media_type(media_type: str) -> str:
     return "tv" if media_type in ["tv", "series"] else "movie"
 
 
-
-
-
-
-_VISIBILITY_MODES = ("public", "owner")
-
-
-# Parse the visibility a request asks for; anything else means "leave it alone"
-
-
-
-
-
-
-# Set a title's visibility across every catalog it belongs to (used by media edit)
-
-
-# Current effective visibility of a title (from the catalogs it belongs to)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-_DEFAULT_CATALOG_ENTRIES = [
-    {"id": "latest_movies", "name": "Recently Added Movies", "group": "Default Movies", "type": "movie"},
-    {"id": "top_movies", "name": "Popular Movies", "group": "Default Movies", "type": "movie"},
-    {"id": "latest_series", "name": "Recently Added Series", "group": "Default TV", "type": "series"},
-    {"id": "top_series", "name": "Popular Series", "group": "Default TV", "type": "series"},
-    {"id": "trending_movies", "name": "Trending Movies", "group": "Default Movies", "type": "movie"},
-    {"id": "trending_series", "name": "Trending Series", "group": "Default TV", "type": "series"},
-]
-
-
-
-
-
-
 async def get_user_activity_api(page: int = 1, per_page: int = 5):
     try:
         return await get_activity_overview(page, per_page)
@@ -1218,7 +1119,6 @@ async def update_settings_api(payload: dict) -> dict:
     # Strip whitespace from string fields
     for key in ("tmdb_api", "base_url", 
                 "admin_username", "admin_password", "session_secret", 
-                "payment_instructions", "payment_qr_url",
                 "skip_channel"):
         if key in payload and isinstance(payload[key], str):
             payload[key] = payload[key].strip()
@@ -1281,7 +1181,6 @@ async def _resolve_with_pool_client(fn):
 async def _resolve_with_pool(fn):
     result, _client = await _resolve_with_pool_client(fn)
     return result
-
 
 
 # Configured AUTH channels with friendly names for the picker
@@ -1572,8 +1471,6 @@ async def start_scan_api(payload: dict) -> dict:
     return {"status": "success", **result}
 
 
-
-
 async def cancel_scan_api() -> dict:
     result = await scan_manager.cancel()
     return {"status": "success" if result.get("ok") else "error", **result}
@@ -1635,9 +1532,6 @@ async def cancel_duplicate_check_api() -> dict:
 
 async def duplicate_check_status_api() -> dict:
     return {"status": "success", "data": duplicate_manager.get_status()}
-
-
-# Consolidate multi-part streams in MongoDB without wiping manual library data
 
 
 # Remove selected duplicate streams, or (delete_all) keep the newest per group
@@ -1763,11 +1657,6 @@ async def import_config_api(payload: dict) -> dict:
 # Lightweight liveness probe; start_time changes on every boot (restart detection)
 async def health_api() -> dict:
     return {"status": "ok", "start_time": StartTime, "version": __version__}
-
-
-
-
-# Full diagnostics report (DBs, bot clients, TMDB, base URL)
 
 
 # Tail of the log file for the web viewer (was /log)
@@ -2434,30 +2323,3 @@ async def search_anilist_api(query: str, year: Optional[int] = None) -> dict:
 
     results = await search_anilist(query=query, year=year)
     return {"status": "success", "results": results, "count": len(results)}
-
-
-
-
-
-
-# Nyaa / Direct TMDb Topic & Batch Resolver
-
-
-
-
-
-
-
-
-
-
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Gap Reconciliation: Telegram files vs MongoDB
-# Scans Telegram channels directly (no filenames_report.txt needed on first run)
-# ══════════════════════════════════════════════════════════════════════════════
-
-
-
-

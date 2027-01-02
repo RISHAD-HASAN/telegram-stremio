@@ -17,7 +17,7 @@ from Backend.fastapi.routes import stream_routes, stremio_routes
 from Backend.helper import edl
 from Backend.helper.encrypt import encode_string
 from Backend.helper.file_db import open_file_db
-from test_joins import element, frame, movie
+from test_joins import frame, movie
 
 MIB = 1 << 20
 PLAIN = build_opener(ProxyHandler({})).open

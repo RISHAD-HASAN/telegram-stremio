@@ -1,0 +1,50 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"  # a new security hole can appear without a push
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            packages: -r requirements.txt pytest pytest-xdist -c constraints.txt
+          - name: Linux
+            os: ubuntu-latest
+            packages: -r requirements.txt pytest pytest-xdist -c constraints.txt
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install ${{ matrix.packages }}
+        env:
+          PYTHONUTF8: 1  # parse-torrent-name does not install on Windows without it
+      - run: python -m pytest tests -n auto
+
+  packages:
+    name: Unused code and known security holes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install ruff pip-audit -c constraints.txt
+      - run: ruff check --select F --ignore F811 Backend tests tools season2mpv.py dump_tg_filenames.py  # F811: pytest fixtures are imported by name
+      # CVE-2025-67720 is about the file name of a download; the server downloads only into memory
+      - run: pip-audit --no-deps --disable-pip --ignore-vuln CVE-2025-67720 -r constraints.txt

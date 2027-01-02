@@ -143,16 +143,14 @@ def _is_wanted(update) -> bool:
 # The library reads everything that arrives in any chat of the account, and for a reply or a topic post it fetches
 # another message. In busy groups that uses up Telegram's limit, and opening a file then waits up to 25 seconds.
 def _drop_unwanted_updates(client) -> None:
-    dispatcher = client.dispatcher
-    process = dispatcher._process_packet
+    queue = client.dispatcher.updates_queue
+    put = queue.put_nowait
 
-    async def process_wanted(packet, lock):
-        if _is_wanted(packet[0]):
-            await process(packet, lock)
-        else:
-            dispatcher.updates_queue.task_done()
+    def put_wanted(packet):
+        if packet is None or _is_wanted(packet[0]):  # None tells pyrogram's workers to stop
+            put(packet)
 
-    dispatcher._process_packet = process_wanted
+    queue.put_nowait = put_wanted
 
 
 if Telegram.LOGIN_MODE:

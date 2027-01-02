@@ -67,7 +67,6 @@ jobs:
           load: true
           tags: ghcr.io/rishad-hasan/telegram-stremio
           cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: It starts and answers
         run: |
           printf 'API_ID=1\nAPI_HASH=0\nLOGIN_MODE=true\nADMIN_PASSWORD=only-for-this-test\n' > config.env
@@ -89,3 +88,11 @@ jobs:
             ghcr.io/rishad-hasan/telegram-stremio:latest
             ghcr.io/rishad-hasan/telegram-stremio:${{ github.sha }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        name: setup.sh installs the published package
+        run: |
+          docker logout ghcr.io
+          docker rmi -f ghcr.io/rishad-hasan/telegram-stremio
+          printf '12345\n0123456789abcdef0123456789abcdef\n\n\n\n' | script -qec "sh setup.sh" /dev/null
+          curl -fsS http://127.0.0.1:8000/status

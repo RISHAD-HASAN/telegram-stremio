@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from fastapi.responses import PlainTextResponse
-from pyrogram.errors import AuthBytesInvalid
+from pyrogram.errors import AuthBytesInvalid, FloodWait
 
 from Backend.fastapi.main import app
 from Backend.fastapi.routes import stream_routes
@@ -930,5 +930,589 @@ def test_each_dc_of_a_bot_has_its_own_opening(monkeypatch):
         assert got[0] is got[2] is client.media_sessions[4] and got[1] is got[3] is client.media_sessions[5]
         assert len(telegram.sessions) == 2 and streamer._opening == {}
         streamer.close()
+
+    asyncio.run(run())
+
+
+# a connection that stops answering; seconds are at 1:20 unless a test says otherwise (ANSWER_SECONDS 60 -> 3)
+
+
+class Net:
+    """Fake connections of one line. `plan(connection, piece, nth)`, nth counting that piece's requests, gives the
+    seconds until the answer, None for never, or (seconds, an error or "short")."""
+
+    def __init__(self, monkeypatch, connections, plan, answer_seconds=3):
+        monkeypatch.setattr(custom_dl, "ANSWER_SECONDS", answer_seconds)
+        monkeypatch.setattr(custom_dl, "client_failures", {})
+        monkeypatch.setattr(custom_dl, "_RECENT_CHUNKS", BoundedDict(64))
+        monkeypatch.setattr(ByteStreamer, "CHUNK_SIZE", KIB)  # only real piece sizes are cached and shared
+        self.count, self.plan = connections, plan
+        self.log, self.running, self.max_extra, self.streamers = [], {}, 0, []
+
+    async def send(self, connection, request):
+        piece = request.offset // KIB
+        nth = sum(p == piece for _, p, _ in self.log)
+        self.log.append((connection, piece, asyncio.get_running_loop().time()))
+        self.running[piece] = self.running.get(piece, 0) + 1
+        self.max_extra = max(self.max_extra, sum(n - 1 for n in self.running.values() if n > 1))
+        try:
+            answer = self.plan(connection, piece, nth)
+            delay, what = answer if isinstance(answer, tuple) else (answer, None)
+            await _sleep(1e6 if delay is None else delay)
+            if isinstance(what, Exception):
+                raise what
+            return SimpleNamespace(bytes=bytes([piece]) * (request.limit // 2 if what == "short" else request.limit))
+        finally:
+            self.running[piece] -= 1
+
+    async def stream(self, pieces, parallelism=8, prefetch=4, **kw):
+        if not self.streamers:
+            for n in range(self.count):
+                client = quiet(bot())
+                client.media_sessions[4] = SimpleNamespace(send=lambda r, timeout, n=n: self.send(n, r))
+                self.streamers.append(ByteStreamer(client))
+        file_id = SimpleNamespace(dc_id=4, media_id=1, file_size=pieces * KIB, access_hash=1,
+                                  file_reference=b"", thumbnail_size="")
+        return await self.streamers[0].prefetch_stream(
+            file_id, 0, 0, 0, KIB, pieces, KIB, prefetch=prefetch, parallelism=parallelism, report_playback=False,
+            extra_clients=[(n, self.streamers[n], file_id) for n in range(1, self.count)], **kw)
+
+    def asked(self, connection):
+        return sum(c == connection for c, _, _ in self.log)
+
+    def times_per_piece(self):
+        return {p: sum(q == p for _, q, _ in self.log) for _, p, _ in self.log}
+
+    def marked(self):
+        return [n for n, s in enumerate(self.streamers) if 4 in s._silent]
+
+
+def whole(pieces):
+    return b"".join(bytes([n]) * KIB for n in range(pieces))
+
+
+async def timed(body):
+    """All bytes and the seconds before each chunk."""
+    loop = asyncio.get_running_loop()
+    data, gaps, last = [], [], loop.time()
+    async for chunk in body:
+        now = loop.time()
+        gaps.append(now - last)
+        data.append(chunk)
+        last = now
+    return b"".join(data), gaps
+
+
+def silent(*dead, answer=0.02):
+    return lambda c, piece, nth: None if c in dead else answer
+
+
+@pytest.mark.parametrize("dead", [0, 3])
+def test_one_silent_connection_of_six_does_not_stop_the_film(monkeypatch, dead):
+    net = Net(monkeypatch, 6, silent(dead))
+
+    async def run():
+        data, gaps = await timed(await net.stream(48))
+        assert data == whole(48)
+        assert max(gaps) < 0.75, gaps
+        assert custom_dl.client_failures.get(dead, 0) >= 1 and set(custom_dl.client_failures) == {dead}
+        assert net.marked() == [dead] and net.asked(dead) <= 2
+
+    asyncio.run(run())
+
+
+def test_the_first_piece_of_a_silent_main_connection_comes_soon(monkeypatch):
+    net = Net(monkeypatch, 6, silent(0))
+
+    async def run():
+        body = await net.stream(12)
+        start = asyncio.get_running_loop().time()
+        assert await anext(body) == whole(1)
+        assert asyncio.get_running_loop().time() - start < 0.7  # ANSWER_SECONDS / 12 is 0.25
+        await body.aclose()
+
+    asyncio.run(run())
+
+
+def test_two_silent_connections_of_six_do_not_stop_the_film(monkeypatch):
+    net = Net(monkeypatch, 6, silent(1, 4))
+
+    async def run():
+        data, gaps = await timed(await net.stream(48))
+        assert data == whole(48)
+        assert max(gaps) < 3, gaps
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answers_again", [True, False])
+def test_a_silent_connection_is_left_alone_and_then_tried_by_one_piece(monkeypatch, answers_again):
+    back = []
+    net = Net(monkeypatch, 6, lambda c, piece, nth: None if c == 3 and not back else 0.02)
+
+    async def run():
+        assert (await timed(await net.stream(48)))[0] == whole(48)
+        before = net.asked(3)
+        assert (await timed(await net.stream(48)))[0] == whole(48)  # a jump
+        assert net.asked(3) == before
+
+        await _sleep(3.1)
+        back.extend([True] * answers_again)
+        del net.log[:]
+        data, _ = await timed(await net.stream(48))
+        assert data == whole(48)
+        if answers_again:
+            assert net.marked() == []
+            del net.log[:]
+            await timed(await net.stream(48))
+            assert net.asked(3) == 8
+        else:
+            assert net.asked(3) == 1 and net.marked() == [3]
+
+    asyncio.run(run())
+
+
+def test_a_line_that_is_slow_as_a_whole_gets_no_extra_requests(monkeypatch):
+    net = Net(monkeypatch, 6, silent(answer=0.6))
+
+    async def run():
+        assert (await timed(await net.stream(30)))[0] == whole(30)
+        assert net.times_per_piece() == dict.fromkeys(range(30), 1)
+        assert net.marked() == [] and custom_dl.client_failures == {}
+
+    asyncio.run(run())
+
+
+def test_a_line_slower_than_the_wait_for_a_second_request_still_plays(monkeypatch):
+    net = Net(monkeypatch, 6, silent(answer=1.2))
+
+    async def run():
+        assert (await timed(await net.stream(18)))[0] == whole(18)
+        assert net.max_extra <= 2 and max(net.times_per_piece().values()) <= 3
+        assert net.marked() == [] and custom_dl.client_failures == {}
+
+    asyncio.run(run())
+
+
+def test_one_slow_connection_is_asked_once_per_piece(monkeypatch):
+    net = Net(monkeypatch, 1, silent(answer=2))
+
+    async def run():
+        assert (await timed(await net.stream(4)))[0] == whole(4)
+        assert net.times_per_piece() == dict.fromkeys(range(4), 1)
+
+    asyncio.run(run())
+
+
+def test_one_connection_that_never_answers_ends_the_stream_after_three_attempts(monkeypatch):
+    net = Net(monkeypatch, 1, silent(0), answer_seconds=0.3)
+
+    async def run():
+        assert (await timed(await net.stream(4, parallelism=1, prefetch=1)))[0] == b""
+        assert [p for _, p, _ in net.log] == [0, 0, 0]
+        assert custom_dl.client_failures == {0: 3} and net.marked() == []
+
+    asyncio.run(run())
+
+
+def test_a_much_slower_connection_does_not_make_pieces_be_asked_more_than_twice(monkeypatch):
+    net = Net(monkeypatch, 3, lambda c, piece, nth: 1 if c == 2 else 0.02)
+
+    async def run():
+        assert (await timed(await net.stream(24)))[0] == whole(24)
+        assert max(net.times_per_piece().values()) <= 2
+
+    asyncio.run(run())
+
+
+def test_when_all_are_silent_only_one_piece_asks_further_connections(monkeypatch):
+    net = Net(monkeypatch, 6, lambda c, piece, nth: None, answer_seconds=1.2)
+
+    async def run():
+        assert (await timed(await net.stream(12)))[0] == b""
+        assert net.max_extra == 2
+        assert net.marked() == []
+        start = net.log[0][2]  # further requests come ANSWER_SECONDS / 4 = 0.3 apart
+        extra = [at - start for _, p, at in net.log if p == 0 and at - start < 1.1][1:]
+        assert len(extra) == 2 and 0.27 <= extra[0] < 0.55 and extra[1] - extra[0] >= 0.27, extra
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", [0.02, None])
+def test_marked_connections_are_all_used_and_get_no_extra_request(monkeypatch, answer):
+    net = Net(monkeypatch, 3, silent(answer=answer), answer_seconds=0.6)
+
+    async def run():
+        body = await net.stream(6 if answer else 1, parallelism=8 if answer else 1)
+        for streamer in net.streamers:
+            streamer._silent[4] = asyncio.get_running_loop().time() + 100
+        assert (await timed(body))[0] == (whole(6) if answer else b"")
+        assert net.max_extra == 0
+        if answer:
+            assert [c for c, _, _ in net.log[:2]] == [0, 1] and len(net.log) == 6  # a connection that answered is unmarked
+        else:
+            assert len(net.log) == 3  # the three attempts, nothing beside them
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_closing_while_a_second_request_runs_leaves_nothing_behind(monkeypatch, shared):
+    net = Net(monkeypatch, 3, lambda c, piece, nth: None if piece == 0 else 0.02)
+
+    async def run():
+        unhandled = catch_unhandled()
+        kw = dict(chat_id=1, message_id=2, rewind_scope="t") if shared else {}
+        await (await net.stream(1, **kw)).aclose()  # makes the streamers and their background tasks
+        await _sleep(0.01)
+        before = asyncio.all_tasks()
+        body = await net.stream(6, **kw)
+        reading = asyncio.create_task(anext(body))
+        while net.running.get(0, 0) < 2:
+            await _sleep(0.01)
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
+        await body.aclose()
+        await _sleep(0.05)
+        assert not any(net.running.values())
+        assert asyncio.all_tasks() - before == set()
+        assert not ByteStreamer._pending_page_reads
+        gc.collect()
+        assert unhandled == []
+
+    asyncio.run(run())
+
+
+def test_a_shared_download_with_two_requests_goes_on_for_the_other_reader(monkeypatch):
+    net = Net(monkeypatch, 3, lambda c, piece, nth: None if piece == 0 and c == 0 else 0.02 if piece else 0.5)
+
+    async def run():
+        kw = dict(chat_id=1, message_id=2, rewind_scope="t")
+        stopped = asyncio.create_task(timed(await net.stream(4, **kw)))
+        other = asyncio.create_task(timed(await net.stream(4, **kw)))
+        while net.running.get(0, 0) < 2:
+            await _sleep(0.01)
+        stopped.cancel()
+        assert (await asyncio.wait_for(other, 5))[0] == whole(4)
+        assert net.times_per_piece() == {0: 2, 1: 1, 2: 1, 3: 1}  # shared by both readers
+        assert not ByteStreamer._pending_page_reads
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("boom"), OSError("reset"), RuntimeError("A wait of 30 seconds is required"), "short",
+])
+def test_a_failing_second_connection_leaves_the_piece_to_the_first(monkeypatch, error):
+    def plan(c, piece, nth):
+        if piece:
+            return 0.02
+        return 1.0 if c == 0 else (0.02, error)
+
+    net = Net(monkeypatch, 2, plan)
+
+    async def run():
+        body = await net.stream(2, chat_id=1, message_id=2, rewind_scope="t")
+        data, gaps = await asyncio.wait_for(timed(body), 5)
+        assert data == whole(2) and gaps[0] < 2  # no sleep, no new attempt
+        assert len(custom_dl._RECENT_CHUNKS) == 2
+        assert [c for c, p, _ in net.log if p == 0] == [0, 1]
+        assert net.marked() == []
+        assert all(len(chunk) == KIB for _, chunk in custom_dl._RECENT_CHUNKS.values())
+
+    asyncio.run(run())
+
+
+def test_the_first_answer_of_the_late_connection_counts_and_nobody_is_marked(monkeypatch):
+    net = Net(monkeypatch, 2, lambda c, piece, nth: 0.02 if piece else 0.6 if c == 0 else 2)
+
+    async def run():
+        data, gaps = await timed(await net.stream(2))
+        assert data == whole(2) and gaps[0] < 1.5
+        assert net.times_per_piece()[0] == 2
+        assert net.marked() == [] and custom_dl.client_failures == {}
+
+    asyncio.run(run())
+
+
+def test_one_lost_request_does_not_mark_a_connection_that_delivers(monkeypatch):
+    # piece 4: by then enough is loaded ahead that the connection is asked for later pieces meanwhile
+    net = Net(monkeypatch, 2, lambda c, piece, nth: None if piece == 4 and nth == 0 else 0.1)
+
+    async def run():
+        assert (await timed(await net.stream(12)))[0] == whole(12)
+        assert net.times_per_piece()[4] == 2
+        assert net.marked() == [] and custom_dl.client_failures == {}
+
+    asyncio.run(run())
+
+
+def test_a_connection_that_joins_while_a_piece_waits_is_asked(monkeypatch):
+    net = Net(monkeypatch, 1, silent(0))
+
+    async def run():
+        opens = asyncio.Event()
+        extra, session = extra_client(opens)
+        file_id = SimpleNamespace(dc_id=4, media_id=1, file_size=KIB, access_hash=1,
+                                  file_reference=b"", thumbnail_size="")
+        client = quiet(bot())
+        client.media_sessions[4] = SimpleNamespace(send=lambda r, timeout: net.send(0, r))
+        body = await ByteStreamer(client).prefetch_stream(
+            file_id, 0, 0, 0, KIB, 1, KIB, prefetch=1, parallelism=1, report_playback=False,
+            extra_clients=[(1, extra, file_id)])
+        reading = asyncio.create_task(timed(body))
+        await _sleep(0.2)
+        opens.set()
+        assert (await asyncio.wait_for(reading, 2))[0] == whole(1) and session.asked == [0]
+
+    asyncio.run(run())
+
+
+def test_the_error_of_the_first_connection_is_handled_when_all_fail(monkeypatch):
+    def plan(c, piece, nth):
+        if piece or nth >= 2:
+            return 0.02
+        return (0.6, RuntimeError("A wait of 2 seconds is required")) if c == 0 else (0.02, RuntimeError("boom"))
+
+    net = Net(monkeypatch, 2, plan)
+
+    async def run():
+        assert (await timed(await net.stream(2)))[0] == whole(2)
+        first, second, third = [at for _, p, at in net.log if p == 0]
+        assert third - first >= 3  # 0.6 s, then the flood wait; another error would back off 0.5 s
+
+    asyncio.run(run())
+
+
+def test_a_flood_wait_without_a_second_request_waits_and_tries_again(monkeypatch):
+    net = Net(monkeypatch, 1,
+              lambda c, piece, nth: (0.01, RuntimeError("A wait of 1 seconds is required")) if nth == 0 else 0.02)
+
+    async def run():
+        assert (await timed(await net.stream(1)))[0] == whole(1)
+        first, second = [at for _, _, at in net.log]
+        assert second - first >= 1.5
+
+    asyncio.run(run())
+
+
+def test_the_right_to_ask_further_is_given_back_after_a_failure(monkeypatch):
+    def plan(c, piece, nth):
+        if piece == 0 and nth < 2:
+            return (0.6 if c == 0 else 0.02, RuntimeError("boom"))
+        return None if piece == 3 and c == 0 else 0.02
+
+    net = Net(monkeypatch, 3, plan)
+
+    async def run():
+        data, gaps = await timed(await net.stream(6, parallelism=1, prefetch=1))
+        assert data == whole(6) and gaps[3] < 1.5, gaps
+        assert net.times_per_piece()[3] == 2
+
+    asyncio.run(run())
+
+
+# a first request that gave up, the second request on a cold start, and what the log says
+
+
+def record_warnings(monkeypatch):
+    lines = []
+    monkeypatch.setattr(custom_dl.LOGGER, "warning", lambda msg, *args: lines.append(msg % args if args else msg))
+    return lines
+
+
+async def one_piece(net, **kw):
+    """The bytes of a stream of one piece, the seconds they took, and the start time."""
+    body = await net.stream(1, **kw)
+    start = asyncio.get_running_loop().time()
+    data, _ = await asyncio.wait_for(timed(body), 20)
+    return data, asyncio.get_running_loop().time() - start, start
+
+
+@pytest.mark.parametrize("connections", [2, 3, 6])
+def test_a_line_that_answers_again_is_asked_anew_when_the_first_request_gives_up(monkeypatch, connections):
+    began = []
+
+    def plan(c, piece, nth):
+        return None if asyncio.get_running_loop().time() - began[0] < 2.5 else 0.02
+
+    net = Net(monkeypatch, connections, plan)
+
+    async def run():
+        body = await net.stream(12)
+        began.append(asyncio.get_running_loop().time())
+        data, gaps = await asyncio.wait_for(timed(body), 20)
+        assert data == whole(12)
+        assert gaps[0] < 4, gaps  # the reader's 90 s are 4.5 s
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("connections, asked", [(2, [0, 1, 0]), (3, [0, 2, 1, 0])])
+def test_when_all_connections_were_asked_the_first_is_asked_again(monkeypatch, connections, asked):
+    net = Net(monkeypatch, connections, lambda c, piece, nth: 0.02 if c == 0 and nth else None)
+
+    async def run():
+        data, took, start = await one_piece(net)
+        assert data == whole(1) and 3 <= took < 3.6, took
+        assert [c for c, _, _ in net.log] == asked
+        assert 2.95 <= net.log[-1][2] - start < 3.4  # at once when the first gave up
+
+    asyncio.run(run())
+
+
+def test_a_lost_connection_of_the_first_request_is_replaced_at_once(monkeypatch):
+    def plan(c, piece, nth):
+        if nth == 0:
+            return 1.0, OSError("reset")
+        return None if nth == 1 else 0.02
+
+    net = Net(monkeypatch, 6, plan)
+
+    async def run():
+        data, took, start = await one_piece(net)
+        assert data == whole(1) and took < 1.4, took
+        asked = [c for c, _, _ in net.log]
+        assert len(asked) == 3 and len(set(asked)) == 3, asked  # a connection not asked yet
+        assert 0.95 <= net.log[2][2] - start < 1.3
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [
+    RuntimeError("A wait of 30 seconds is required"), RuntimeError("FILE_REFERENCE_EXPIRED"),
+])
+def test_other_errors_of_the_first_request_are_not_replaced(monkeypatch, error):
+    # the first fails at 1.0 s, after the extra request was sent at 0.75 s; that one answers at about 1.75 s
+    net = Net(monkeypatch, 2, lambda c, piece, nth: (1.0, error) if c == 0 else 1.0)
+
+    async def run():
+        data, took, _ = await one_piece(net)
+        assert data == whole(1) and took < 2.5, took
+        assert [c for c, _, _ in net.log] == [0, 1]
+
+    asyncio.run(run())
+
+
+def test_an_extra_request_that_answers_after_the_first_gave_up_counts(monkeypatch):
+    net = Net(monkeypatch, 3, lambda c, piece, nth: 2.5 if nth == 1 else None)
+
+    async def run():
+        data, took, _ = await one_piece(net)
+        assert data == whole(1) and 3.1 <= took < 3.6, took
+        assert len(net.log) == 4  # the replacement was sent
+        await _sleep(0.05)
+        assert not any(net.running.values())  # and cancelled
+
+    asyncio.run(run())
+
+
+def test_requests_stay_limited_when_nobody_ever_answers(monkeypatch):
+    at_once = []
+
+    def plan(c, piece, nth):
+        at_once.append(net.running[piece])
+
+    net = Net(monkeypatch, 6, plan, answer_seconds=1.2)
+
+    async def run():
+        assert (await asyncio.wait_for(timed(await net.stream(12)), 40))[0] == b""
+        await _sleep(0.05)
+        assert max(at_once) == 3
+        per_piece = net.times_per_piece()
+        assert 3 < per_piece[0] <= 12 and max(per_piece.values()) <= 12, per_piece
+        assert not any(net.running.values())
+
+    asyncio.run(run())
+
+
+def test_the_extra_request_goes_to_the_connection_that_answered_last(monkeypatch):
+    net = Net(monkeypatch, 6, lambda c, piece, nth: None if c == 0 else 0.02)
+
+    async def run():
+        body = await net.stream(1)
+        now = asyncio.get_running_loop().time()
+        net.streamers[2]._answered[4] = (now, 0.02)
+        net.streamers[3]._answered[4] = (now - 1, 0.02)
+        assert (await asyncio.wait_for(timed(body), 5))[0] == whole(1)
+        assert [c for c, _, _ in net.log] == [0, 2]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("dead", [(0, 1), (0, 1, 2)])
+def test_on_a_cold_start_the_extra_request_goes_to_an_idle_connection(monkeypatch, dead):
+    net = Net(monkeypatch, 6, silent(*dead))
+
+    async def run():
+        body = await net.stream(48)
+        data, gaps = await asyncio.wait_for(timed(body), 30)
+        assert data == whole(48)
+        assert gaps[0] < 1.3, gaps
+        assert [c for c, p, _ in net.log if p == 0] == [0, 5]
+
+    asyncio.run(run())
+
+
+def test_each_mark_of_a_silent_connection_is_logged(monkeypatch):
+    lines = record_warnings(monkeypatch)
+    net = Net(monkeypatch, 6, silent(3))
+
+    async def run():
+        assert (await timed(await net.stream(48)))[0] == whole(48)
+        await _sleep(3.1)  # it is tried again and marked again
+        assert (await timed(await net.stream(48)))[0] == whole(48)
+        marks = custom_dl.client_failures[3]
+        assert marks >= 2
+        assert lines == ["Connection 3 does not answer, trying others first"] * marks
+
+    asyncio.run(run())
+
+
+def test_after_a_replacement_only_a_connection_that_had_time_to_answer_is_marked(monkeypatch):
+    lines = record_warnings(monkeypatch)
+    net = Net(monkeypatch, 6, lambda c, piece, nth: 2.35 if nth == 1 else None)
+
+    async def run():
+        assert (await asyncio.wait_for(one_piece(net), 10))[0] == whole(1)
+        asked = [c for c, _, _ in net.log]
+        assert asked == [0, 5, 4, 3]  # 3 is the replacement, asked about 0.1 s before the answer
+        assert net.marked() == [4] and custom_dl.client_failures == {4: 1}
+        assert [l for l in lines if "does not answer" in l] == ["Connection 4 does not answer, trying others first"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error", [OSError("cannot reach 192.0.2.1 port 443"), FloodWait(value=30)])
+def test_a_failed_late_request_is_logged_without_its_text(monkeypatch, error):
+    lines = record_warnings(monkeypatch)
+    net = Net(monkeypatch, 2, lambda c, piece, nth: 1.2 if c == 0 else (0.02, error))
+
+    async def run():
+        assert (await one_piece(net))[0] == whole(1)
+        assert lines == [f"Connection 1 failed on a late piece: {type(error).__name__}"]
+
+    asyncio.run(run())
+
+
+def test_a_healthy_stream_and_a_closed_one_log_nothing(monkeypatch):
+    lines = record_warnings(monkeypatch)
+    net = Net(monkeypatch, 3, lambda c, piece, nth: None if piece == 100 else 0.02)
+
+    async def run():
+        assert (await timed(await net.stream(24)))[0] == whole(24)
+        net.plan = lambda c, piece, nth: None
+        del net.log[:]
+        body = await net.stream(6)
+        reading = asyncio.create_task(anext(body))
+        while net.running.get(0, 0) < 2:
+            await _sleep(0.01)
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
+        await body.aclose()
+        await _sleep(0.05)
+        assert not any(net.running.values())
+        assert lines == []
 
     asyncio.run(run())

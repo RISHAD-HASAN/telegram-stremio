@@ -405,6 +405,25 @@ def half_episode_position(name: str) -> Optional[dict]:
     return None
 
 
+# "Show.Name.(2020).S00E05.Episode.Title". A dash next to the marker is another naming style, and only tags in
+# front of it ("[Group][BD] S00E05", "(Group) S00E05") mean that the name has no show
+_TMDB_SPECIAL_RE = re.compile(
+    r"(?i)^(?!\W*(?:[\[({][^\])}]*[\])}][\s._]*)+S00E).*[^\s._-][\s._]+S00E\d{1,3}[\s._]+(?=[^\s._-])"
+)
+
+
+def tmdb_special_title(name: str) -> Optional[str]:
+    """Return the episode title of a special named "Show.S00E05.Episode.Title", or None."""
+    if not name:
+        return None
+    m = _TMDB_SPECIAL_RE.search(name)
+    if not m or half_episode_position(name) is not None:
+        return None
+    # Brackets first: extract_episode_title cuts at "(". A dot keeps a dotted name dotted
+    text = re.sub(r"\btt\d{7,10}\b", "", name[m.end():]).replace("(", ".").replace(")", ".")
+    return extract_episode_title("S00E00 " + text)
+
+
 def episode_titles_match(a: str, b: str) -> float:
     """Similarity (0..1) of two episode titles, ignoring case, punctuation and articles."""
     from rapidfuzz import fuzz
@@ -544,10 +563,6 @@ _YEAR_TITLE_RE = re.compile(
 # "Elite Temporada 1 Episodio 3" / "Loki S01" left at the end of a title
 _TITLE_EPISODE_TAIL_RE = re.compile(
     r"(?i)(?<=\w)[\s._-]+(?:S\d{1,2}|(?:temporada|temp|cap[íi]tulo|cap|episodio)[\s._-]*\d{1,3})\b.*$"
-)
-_LANGUAGE_WORDS = (
-    "hindi|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|gujarati|urdu|english|japanese|korean|"
-    "chinese|french|spanish|german|italian|russian|portuguese|arabic|turkish|dubbed|dual|multi|audio"
 )
 
 
@@ -777,11 +792,9 @@ def parse_media_name(name: str) -> dict:
                 if _ep_int is not None and _ep_int > 0:
                     parsed["episode"] = _ep_int
 
-    # PTN knows no years from 2020 on and leaves them in the title ("Suzume 2022")
+    # PTN knows no years from 2020 on and leaves them, with the tags behind them, in the title ("Suzume 2022 4K")
     if parsed["title"] and parsed["year"]:
-        parsed["title"] = re.sub(
-            rf"(?i)(?<=\w)\W+{parsed['year']}(?:\W+(?:{_LANGUAGE_WORDS}))*$", "", parsed["title"]
-        )
+        parsed["title"] = re.sub(rf"(?<=\w)\W+{parsed['year']}(?!\w).*$", "", parsed["title"])
     if parsed["title"] and parsed["season"] is not None:
         parsed["title"] = _TITLE_EPISODE_TAIL_RE.sub("", parsed["title"])
 

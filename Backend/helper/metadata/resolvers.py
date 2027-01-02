@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Optional
 
-from Backend.helper.metadata.common import split_default_id, title_similarity, CINEMETA_THRESHOLD
+from Backend.helper.metadata.common import split_default_id, title_similarity, CINEMETA_THRESHOLD, _YEAR_TAG_RE
 from Backend.helper.metadata.providers import cinemeta, kitsu, tmdb, tvdb
+from Backend.helper.name_cleaning import fold_to_ascii
 from Backend.logger import LOGGER
 
 
@@ -258,6 +259,39 @@ async def resolve_titled_special(show: str, special_title: str, encoded_string, 
     result["special_match"] = "series title"
     LOGGER.info(f"[SPECIAL] '{show}' special '{special_title}' -> S00E{number:02d} '{name}'")
     return result
+
+
+async def special_on_page(name: str, imdb_id: str, show: str) -> Optional[tuple[int, str]]:
+    """(season 0 number, title) on the IMDb page of the special named in a "Show.S00E05.Title" file name.
+
+    None unless exactly one page entry has the same words as the title in the name.
+    """
+    from Backend.helper.metadata.parse import special_title_score, tmdb_special_title
+
+    title = tmdb_special_title(name)
+    if not title or not str(imdb_id or "").startswith("tt"):
+        return None
+    try:
+        specials = await cinemeta.season_zero_titles(imdb_id)
+    except Exception as e:
+        LOGGER.warning(f"[SPECIAL] season 0 list failed for '{show}' [{imdb_id}]: {e}")
+        return None
+
+    def prepare(text):
+        return fold_to_ascii(text).replace("&", " and ")
+
+    wanted, show_name = prepare(title), prepare(_YEAR_TAG_RE.sub("", show))  # "Show (2020)" is "Show" on the page
+    fits = []
+    for number, page_title in specials:
+        page = prepare(page_title)
+        # The show name can be in front on the page, in the file, or in both (or in none)
+        if max(
+            special_title_score(wanted, page, show_name),
+            special_title_score(page, wanted, show_name),
+            special_title_score(wanted, page),
+        ) >= 0.999:
+            fits.append((number, page_title))
+    return fits[0] if len(fits) == 1 else None
 
 
 async def _resolve_anime_tv_fallbacks(title, season, episode, encoded_string, year, quality, absolute, label):

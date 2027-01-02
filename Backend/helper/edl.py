@@ -37,6 +37,7 @@ INFO, TIME_UNIT, DURATION, TRACKS, TRACK = (bytes.fromhex(x) for x in ("1549a966
 TRACK_NUMBER, TRACK_TYPE, CUE, CUE_TIME, CUE_PLACE = (bytes.fromhex(x) for x in ("d7", "83", "bb", "b3", "b7"))
 CUE_TRACK, CUE_CLUSTER, CUE_BLOCK, CLUSTER_TIME = (bytes.fromhex(x) for x in ("f7", "f1", "f0", "e7"))
 SIMPLE_BLOCK, BLOCK_GROUP, BLOCK = (bytes.fromhex(x) for x in ("a3", "a0", "a1"))
+CODEC, CODEC_PRIVATE = (bytes.fromhex(x) for x in ("86", "63a2"))
 VIDEO, AUDIO = 1, 2
 
 
@@ -90,10 +91,18 @@ def _elements(data: bytes):
         return
 
 
+# A video track whose pictures are stills, as a cover is
+def _is_still(track: dict) -> bool:
+    codec = track.get(CODEC, b"").rstrip(b"\0")
+    return codec == b"V_MJPEG" or (codec == b"V_MS/VFW/FOURCC"
+                                  and track.get(CODEC_PRIVATE, b"")[16:20].upper() in (b"MPNG", b"MJPG"))
+
+
 # Where an MKV file has its fonts and other attachments, the entry for them in its table of contents (offset, length),
-# and its index (offset). A player reads all of it before the first picture, and the fonts can be 45 MB.
+# its index (offset) and its cover tracks (offset, length). A player reads all of it before the first picture, and the
+# fonts can be 45 MB.
 def read_layout(head: bytes) -> dict:
-    found, base = {"fonts": None, "entry": None, "cues": None}, 0
+    found, base = {"fonts": None, "entry": None, "cues": None, "covers": []}, 0
     for name, start, content, end in _elements(head) if head.startswith(EBML) else ():
         if name == SEGMENT:
             base = content
@@ -105,6 +114,16 @@ def read_layout(head: bytes) -> dict:
                     found["cues"] = base + int.from_bytes(seek.get(SEEK_POSITION, b""), "big")
                 elif seek.get(SEEK_ID) == ATTACHMENTS:
                     found["entry"] = [content + entry_start, entry_end - entry_start]
+        elif name == TRACKS:
+            videos = 0
+            for kind, at, inner, stop in _elements(head[content:end]):
+                if kind != TRACK or content + stop > len(head):
+                    continue
+                track = dict(_children(head[content + inner:content + stop]))
+                if _number(track.get(TRACK_TYPE, b"")) == VIDEO:
+                    if videos and _is_still(track):
+                        found["covers"].append([content + at, stop - at])
+                    videos += 1
         elif name == ATTACHMENTS:
             found["fonts"] = [start, end - start]
         elif name == CLUSTER:
@@ -125,9 +144,13 @@ def _layout(url: str, head: bytes) -> dict:
     return layout
 
 
-def _without_fonts(url: str, layout: dict) -> str:
-    places = [f"{start}-{length}" for start, length in filter(None, (layout["entry"], layout["fonts"]))]
-    return f"{url}?hide={','.join(places)}" if layout["fonts"] else url
+# The address of a part without its cover tracks and, if `fonts`, without its fonts
+def _hiding(url: str, layout: dict, fonts: bool = True) -> str:
+    places = list(layout["covers"])
+    if fonts and layout["fonts"]:
+        places += filter(None, (layout["entry"], layout["fonts"]))
+    hide = ",".join(f"{start}-{length}" for start, length in sorted(places))
+    return f"{url}?hide={hide}" if hide else url
 
 
 # Reads what a player will ask for next, one piece after the other, all at once: the server keeps it in memory for a while
@@ -303,7 +326,7 @@ async def _own_urls(stream_id: str) -> list:
 # Playback does not wait for the joins; they are kept for the next time.
 async def _search(stream_id: str, layouts: list) -> None:
     try:
-        urls = [_without_fonts(url, layout) for url, layout in zip(await _own_urls(stream_id), layouts)]
+        urls = [_hiding(url, layout) for url, layout in zip(await _own_urls(stream_id), layouts)]
         try:
             seams = await asyncio.to_thread(find_seams, urls)
         except Exception as e:  # e.g. MP4: ffprobe reads up to the last minute of each part
@@ -322,14 +345,14 @@ async def _open(stream_id: str) -> tuple:
     async with _locks.setdefault(stream_id, asyncio.Lock()):
         known = await _store().find_one({"_id": stream_id}) or {}
         own_urls = await _own_urls(stream_id)
-        # Older versions did not look for fonts far behind the start ("all_fonts")
-        if known.get("seams", ...) is not None and ("layouts" not in known or "all_fonts" not in known and any(
-                layout["entry"] and not layout["fonts"] for layout in known["layouts"])):
+        # Older versions did not look for cover tracks ("covers"), and some not for fonts far behind the start
+        if known.get("seams", ...) is not None and (
+                "layouts" not in known or any("covers" not in layout for layout in known["layouts"])):
             heads = await asyncio.gather(*(asyncio.to_thread(read_head, url) for url in own_urls))
             found = {"seams": None}
             if is_standalone(heads[1]):
                 layouts = await asyncio.gather(*(asyncio.to_thread(_layout, *part) for part in zip(own_urls, heads)))
-                found = {"layouts": layouts, "all_fonts": True}
+                found = {"layouts": layouts}
             await _store().update_one({"_id": stream_id}, {"$set": found}, upsert=True)
             known |= found
     seams, layouts = known.get("seams", ...), known.get("layouts")
@@ -392,9 +415,34 @@ async def open_edl(stream_id: str, part_urls: list) -> str | None:
         seams = [None] * (len(part_urls) - 1)
     # the parts of a split file carry the same fonts, so the player needs only those of the first one
     sizes = [layout["fonts"] and layout["fonts"][1] for layout in layouts]
-    urls = [_without_fonts(url, layout) if n and size == sizes[0] else url
+    urls = [_hiding(url, layout, fonts=bool(n) and size == sizes[0])
             for n, (url, layout, size) in enumerate(zip(part_urls, layouts, sizes))]
     return build_edl(urls, seams)
+
+
+# The first bytes of a file and its real size
+def _head_and_size(url: str) -> tuple:
+    with _open_own(Request(url, headers={"Range": "bytes=0-65535"}), timeout=60) as r:
+        return r.read(), int(r.headers["Content-Range"].rsplit("/", 1)[1])
+
+
+# Is it an MKV file that says it is longer than what is in Telegram?
+async def damaged(stream_id: str) -> bool:
+    urls = await _own_urls(stream_id)
+    parts = []  # [head, size]; pieces without a header of their own belong to the part before them
+    for head, size in await asyncio.gather(*(asyncio.to_thread(_head_and_size, url) for url in urls)):
+        if parts and not is_standalone(head):
+            parts[-1][1] += size
+        else:
+            parts.append([head, size])
+    for head, size in parts:
+        for name, start, content, end in _elements(head) if head.startswith(EBML) else ():
+            if name == SEGMENT:
+                unknown = end - content == (1 << 7 * (content - start - len(SEGMENT))) - 1  # all size bits are one
+                if not unknown and end - size > 1 << 20:  # files that play well differ by less
+                    return True
+                break
+    return False
 
 
 # (address of the part that has `position` (seconds in the whole film), its index, its keyframe times up to there,

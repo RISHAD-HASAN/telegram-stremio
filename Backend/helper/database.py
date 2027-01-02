@@ -55,6 +55,8 @@ def _open_client(uri: str):
 
 
 class Database:
+    added = 0  # files added since this process started; the app refreshes Home when it changes
+
     def __init__(self, db_name: str = "dbFyvio"):
         self.db_uris = Telegram.DATABASE
         self.db_name = db_name
@@ -631,7 +633,7 @@ class Database:
                 origin_country=metadata_info.get('origin_country', []) or [],
                 telegram=[quality_detail]
             )
-            return await self.update_movie(media, status)
+            saved = await self.update_movie(media, status)
         else:
             tv_show = TVShowSchema(
                 tmdb_id=metadata_info['tmdb_id'],
@@ -668,7 +670,10 @@ class Database:
                     )]
                 )]
             )
-            return await self.update_tv_show(tv_show, status)
+            saved = await self.update_tv_show(tv_show, status)
+        if saved and not any((status or {}).get(k) for k in ("duplicate_skipped", "newer_part_kept")):
+            self.added += 1
+        return saved
 
     # Waits until the caller has saved the title, then deletes the message unless something still plays it: a file
     # can be filed twice, e.g. by a wrong match that was corrected by hand
@@ -827,6 +832,19 @@ class Database:
         replace_mode = SettingsManager.current().replace_mode
 
         if incoming_group_key:
+            # A channel that is read again also offers the older upload of a part: the newer one stays.
+            new_part = (quality_to_update.get("parts") or [None])[0]
+            if new_part and any(
+                p.get("part_number") == new_part.get("part_number")
+                and p.get("chat_id") == new_part.get("chat_id")
+                and p.get("msg_id", 0) > new_part.get("msg_id", 0)
+                for q in existing_qualities if q.get("group_key") == incoming_group_key
+                for p in q.get("parts") or []
+            ):
+                if status is not None:
+                    status["newer_part_kept"] = True
+                return existing_qualities
+
             # Incoming is a split part. It replaces an older file under the
             # same rule as a single file: only when it is the better release.
             if replace_mode:

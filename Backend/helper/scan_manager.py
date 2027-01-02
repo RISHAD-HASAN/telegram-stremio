@@ -37,6 +37,9 @@ DBCHECK_PAGE_SIZE = 100
 
 _STATE_COLLECTION = "scan_state"
 _SCAN_DOC_ID = "scan"
+# Raise this when name reading or title lookup finds more files: every channel is then read once more,
+# and nothing is taken out.
+READING = 1
 
 
 def _now() -> float:
@@ -86,6 +89,7 @@ class ScanManager:
             "range_start": None,
             "range_end": None,
             "cursors": {},               
+            "reading": READING,
             "channel_progress": {},
             "parallel_clients": 1,
             "counters": {
@@ -140,6 +144,9 @@ class ScanManager:
             merged["cursors"] = {str(k): int(v) for k, v in (merged.get("cursors") or {}).items()}
             if merged["status"] == "running":
                 merged["status"] = "paused"
+            if doc.get("reading") != READING:
+                merged["cursors"] = {}
+                merged["reading"] = READING
             self.state = merged
             if self.state["status"] == "paused":
                 LOGGER.info("[ScanManager] Found an interrupted scan — marked as paused (resumable).")
@@ -191,6 +198,7 @@ class ScanManager:
             "error": s["error"],
             "channel_progress": dict(s.get("channel_progress") or {}),
             "parallel_clients": int(s.get("parallel_clients", 1) or 1),
+            "added": getattr(self._db, "added", 0),
         }
 
     async def _stream_id_exists(self, channel: int, msg_id: int) -> bool:
@@ -803,7 +811,7 @@ class ScanManager:
                     status=insert_status,
                 )
             if updated_id:
-                if insert_status.get("duplicate_skipped"):
+                if insert_status.get("duplicate_skipped") or insert_status.get("newer_part_kept"):
                     s["counters"]["skipped_dup"] += 1
                 else:
                     s["counters"]["indexed"] += 1

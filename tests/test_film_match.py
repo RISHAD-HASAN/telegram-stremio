@@ -16,6 +16,12 @@ from Backend.helper.metadata.providers import kitsu
     ("THE.GHOST.IN.THE.SHELL.2026.S01E01.1080p.WEB-DL.mkv", "THE GHOST IN THE SHELL", 2026),
     ("Akira.1988.1080p.BluRay.mkv", "Akira", 1988),
     ("Blade.Runner.2049.2017.1080p.BluRay.mkv", "Blade Runner 2049", 2017),
+    ("Suzume.2022.4K.2160p.SDR.NF.WEB-DL.DDP5.1.x265-GRP.part004.mkv", "Suzume", 2022),
+    ("Suzume.2022.4K.SDR.NF.WEB-DL.mkv", "Suzume", 2022),
+    ("Suzume 2022 UHD 2160p BluRay.mkv", "Suzume", 2022),
+    ("Suzume 2022 10bit 1080p.mkv", "Suzume", 2022),
+    ("Blade Runner 2049 2022 4K 2160p.mkv", "Blade Runner 2049", 2022),
+    ("Wonder.Woman.1984.2020.4K.2160p.mkv", "Wonder Woman 1984", 2020),
 ])
 def test_the_year_is_not_part_of_the_title(name, title, year):
     parsed = parse_media_name(name)

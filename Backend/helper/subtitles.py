@@ -10,6 +10,7 @@ from Backend.helper.metadata import (
     fetch_tv_metadata,
     parse_media_name,
 )
+from Backend.helper.metadata.resolvers import special_on_page
 from Backend.helper.pyro import clean_filename
 from Backend.logger import LOGGER
 
@@ -135,7 +136,8 @@ def _strip_language(name: str) -> str:
 # Resolve a subtitle filename to (imdb_id, media_type, season, episode)
 async def _identify(name: str):
     default_id = extract_default_id(name)
-    parsed = parse_media_name(clean_filename(_strip_language(name)))
+    cleaned = clean_filename(_strip_language(name))
+    parsed = parse_media_name(cleaned)
     title = parsed.get("title")
     year = parsed.get("year")
     season = parsed.get("season")
@@ -156,6 +158,11 @@ async def _identify(name: str):
     if not info or not info.get("imdb_id"):
         return None
     media_type = "tv" if info.get("media_type") in ("tv", "series") else "movie"
+    # A subtitle is found by number, so it needs the same one as its video
+    if media_type == "tv" and season_out == 0:
+        found = await special_on_page(cleaned, info["imdb_id"], info.get("title") or title)
+        if found:
+            episode_out = found[0]
     return info["imdb_id"], media_type, season_out, episode_out
 
 

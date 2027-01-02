@@ -22,6 +22,7 @@ from Backend.helper.scan_manager import dbcheck_manager, duplicate_manager, scan
 from Backend.pyrofork.plugins.receiver import resume_pending
 from Backend.helper.session_auth import _activate, get_active_session_string, start_stored_login
 from Backend.helper.settings_manager import SettingsManager
+from Backend.helper.special_numbers import correct_special_numbers
 from Backend.logger import LOGGER
 import Backend.pyrofork.bot as botmod
 from Backend.pyrofork.bot import StreamBot
@@ -121,6 +122,7 @@ async def start_services():
         link_checker_task = DeadLinkChecker(db, app)
         loop.create_task(link_checker_task.start())
         loop.create_task(resume_pending([StreamBot, *botmod.multi_clients.values()]))
+        loop.create_task(correct_special_numbers(db))
 
 
         LOGGER.info("Telegram Stremio Started Successfully!")

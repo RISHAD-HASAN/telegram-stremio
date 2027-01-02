@@ -1665,8 +1665,6 @@
         const hash = (location.hash || '').replace('#', '');
         if (valid.includes(hash)) {
             switchEditTab(hash, false);
-        } else {
-            refreshVisibleSeasonHeights();
         }
     });
 

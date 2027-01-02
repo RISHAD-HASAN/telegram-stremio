@@ -12,8 +12,8 @@ maintainer sees it. Say what an attacker can do and how to repeat it. Leave out 
 
 - The server listens only on its own PC (`127.0.0.1`). Before you set `HOST=0.0.0.0`, change the admin password: it is `admin` until
   you do.
-- To reach it over the internet, put it behind a reverse proxy with HTTPS. Behind a proxy, the limit on wrong logins counts all
-  visitors together.
+- To reach it over the internet, put it behind a reverse proxy with HTTPS. The limit on wrong logins counts each
+  visitor only when the proxy runs on the same machine.
 - The add-on link is a secret. Who has it can watch everything that your account or bot can read. A new session secret in Settings
   ends all old links.
 - `config.env`, the `data` folder and session files hold logins without extra encryption. If someone may have copied them, end the

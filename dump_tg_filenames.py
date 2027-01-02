@@ -8,7 +8,6 @@
 #   python dump_tg_filenames.py -1001234567890       # explicit channel id(s)
 #
 # Output: filenames.txt, one name per line (caption, else file name — same rule as the live scan). Rewritten each run.
-#   --full also writes tg_dump.jsonl (message ids), which only dump_thumbs.py needs.
 # Bot logins are cached in tool_sessions/ (keep that folder private).
 import argparse, asyncio, json, os, re
 from dotenv import load_dotenv
@@ -152,7 +151,6 @@ async def main():
     ap.add_argument("--app-session", action="store_true", help="also use the app's user login (stop the app first)")
     ap.add_argument("--session", help="also use this user string session")
     ap.add_argument("--out", default="filenames.txt")
-    ap.add_argument("--full", action="store_true", help="also write tg_dump.jsonl (needed by dump_thumbs.py)")
     ap.add_argument("--start-id", type=int, default=1)
     ap.add_argument("--end-id", type=int, default=0, help="skip the probe; scan up to this id")
     a = ap.parse_args()
@@ -166,9 +164,6 @@ async def main():
     names = [n for n in map(name_of, recs) if n]
     with open(a.out, "w", encoding="utf-8") as f:
         f.write("".join(n + "\n" for n in names))
-    if a.full:
-        with open("tg_dump.jsonl", "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
     print(f"{len(names)} names -> {a.out}")
 
 

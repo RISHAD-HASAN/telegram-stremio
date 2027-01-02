@@ -103,8 +103,7 @@ async def resolve_name(
     """Resolve a cleaned file name to metadata.
 
     Does everything metadata() does except reading the channel's anime
-    setting, so indexer.py can call it offline. When encoded_string is not
-    given it is built from channel and msg_id.
+    setting. When encoded_string is not given it is built from channel and msg_id.
     """
     default_id = _resolve_default_id(override_id, filename)
 

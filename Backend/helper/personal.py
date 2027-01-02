@@ -1,6 +1,6 @@
-"""Who is watching: the owner of this installation.
+"""Who may watch: everyone who has the add-on link.
 
-This server has one user. Every add-on and stream URL carries a secret token
+There is one link for the owner and their friends. Every add-on and stream URL carries a secret token
 segment, derived from the session secret, and a URL without it is refused.
 Changing the session secret therefore changes every link: reinstall the add-on.
 """
@@ -39,7 +39,7 @@ def addon_url(base_url: str) -> str:
 
 
 def owner_token_data() -> dict:
-    """The viewer record a route sees: the owner, with no limits and no expiry."""
+    """The viewer record a route sees, with no limits and no expiry."""
     return {
         "token": OWNER_TOKEN,
         "name": "Owner",

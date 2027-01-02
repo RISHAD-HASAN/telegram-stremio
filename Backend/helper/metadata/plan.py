@@ -3,7 +3,7 @@
 `plan_media()` decides what a cleaned name is (movie or episode, search title,
 season and episode, absolute numbering, quality, combined range, split part)
 without any I/O. `entry.metadata()` runs the plan against the providers and
-`indexer.py` reports it, so both read a name the same way.
+`tools/explain.py` shows it, so both read a name the same way.
 """
 from __future__ import annotations
 

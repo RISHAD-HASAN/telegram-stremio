@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 from Backend.helper.metadata import common, episode_maps
-from Backend.helper.metadata.providers import anilist, jikan
 
 XML = b'<anime-list><anime anidbid="1" tvdbid="2" imdbid="tt3"><name>x</name></anime></anime-list>'
 BRIDGE = {"mal:1": {"tvdb_show:8:s2": {"1-2": "1-2"}}}
@@ -269,43 +268,3 @@ def test_maps_in_memory_stay_when_the_refresh_fails(maps, name, downloads):
         assert len(client.calls) == downloads
 
     asyncio.run(main())
-
-
-def answers(monkeypatch, *replies):
-    calls = []
-
-    async def post(payload):
-        calls.append(payload)
-        return replies[min(len(calls), len(replies)) - 1]
-
-    monkeypatch.setattr(anilist, "_rate_limited_post", post)
-    return calls
-
-
-def test_a_failed_anilist_search_is_not_cached(monkeypatch):
-    found = {"data": {"Page": {"media": [{"id": 5, "title": {"romaji": "Mushishi"}}]}}}
-    calls = answers(monkeypatch, None, found)
-
-    async def main():
-        assert await anilist.search_anilist("Mushishi") == []
-        assert len(await anilist.search_anilist("Mushishi")) == 1
-        assert len(await anilist.search_anilist("Mushishi")) == 1
-
-    asyncio.run(main())
-    assert len(calls) == 2
-
-
-def test_an_anilist_answer_without_results_is_cached(monkeypatch):
-    calls = answers(monkeypatch, {"data": {"Page": {"media": []}}})
-
-    async def main():
-        assert await anilist.search_anilist("Nothing") == []
-        assert await anilist.search_anilist("Nothing") == []
-
-    asyncio.run(main())
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize("query", ["[Group] Mushishi (BD)", "Mushishi [1080p][AB12] (Dual Audio)"])
-def test_jikan_query_loses_brackets_and_parentheses(query):
-    assert jikan._clean_query(query) == "Mushishi"

@@ -31,15 +31,6 @@ Examples:
   # resume: start at episode 6 and play to the end of the season
   python season2mpv.py "Fire Force" --season 1 --start 6
 
-  # skip filler episodes (requires is_filler data from indexer)
-  python season2mpv.py "Bleach" --season all --no-filler
-
-  # play in recommended watch order (requires watch_order_group/index from indexer)
-  python season2mpv.py "Monogatari" --season all --watch-order
-
-  # both: filler-free, watch-order sorted
-  python season2mpv.py "Bleach" --season all --no-filler --watch-order
-
 The .m3u playlist file stays on disk afterwards, so you can also run
 `mpv "Fire Force S02.m3u"` yourself any time.
 """
@@ -271,41 +262,6 @@ def ep_key(v):
     return (s, e)
 
 
-def is_filler(v) -> bool:
-    """Return True if the video is flagged as filler by the indexer."""
-    return bool(v.get("is_filler", False))
-
-
-def filler_type(v) -> str:
-    """Return the filler type string ('filler', 'recap', 'canon', None)."""
-    return v.get("filler_type")
-
-
-def watch_order_key(v):
-    """Sort key for watch-order playback.
-
-    Uses (watch_order_group, watch_order_index) when available, falling
-    back to (season, episode) for entries without watch-order data.
-    Returns (group_sort, index_sort, season, episode) so that entries
-    with watch-order data sort before those without, and within each
-    group entries are ordered by their watch-order index.
-    """
-    group = v.get("watch_order_group")
-    index = v.get("watch_order_index")
-    s, e = ep_key(v)
-
-    # Entries with watch-order data get group_sort=0 (sorted first),
-    # entries without get group_sort=1 (sorted after).
-    if group is not None and index is not None:
-        try:
-            idx = int(index)
-        except (TypeError, ValueError):
-            idx = 0
-        return (0, str(group), idx, s, e)
-    else:
-        return (1, "", 0, s, e)
-
-
 def is_combined(v) -> bool:
     s, e = ep_key(v)
     return s == COMBINED_SEASON and e >= COMBINED_EPISODE_BASE
@@ -379,13 +335,6 @@ def fetch_movie_streams(base: str, token: str, meta_id: str):
     url = f"{base}{prefix}/stream/movie/{meta_id}.json"
     data = http_json(url)
     return pick_all_part_streams(data.get("streams"))
-
-
-def fetch_movie_url(base: str, token: str, meta_id: str):
-    prefix = f"/stremio/{token}" if token else "/stremio"
-    url = f"{base}{prefix}/stream/movie/{meta_id}.json"
-    data = http_json(url)
-    return pick_stream(data.get("streams"))
 
 
 def parse_episode_spec(spec: str):
@@ -506,10 +455,6 @@ def main():
     ap.add_argument("--list", "-l", action="store_true", help="List available seasons and exit")
     ap.add_argument("--min-quality", type=int, default=0, choices=(0, 360, 480, 720, 1080, 2160),
                     help="Skip streams below this resolution (default: 0 = keep best of everything)")
-    ap.add_argument("--no-filler", action="store_true",
-                    help="Skip filler/recap episodes (requires is_filler data from indexer)")
-    ap.add_argument("--watch-order", action="store_true",
-                    help="Sort by recommended watch order (requires watch_order_group/index from indexer)")
     ap.add_argument("--mpv", default=None, help="Path to mpv/mpvnet executable")
     ap.add_argument("--mpv-args", default="", help='Extra mpv args, e.g. "--cache-secs=60"')
     args = ap.parse_args()
@@ -596,17 +541,14 @@ def main():
             eps = seasons[s]
             label_s = "OVA/Combined" if s == 0 else f"Season {s}"
             nums = [ep_key(e)[1] for e in eps]
-            filler_count = sum(1 for e in eps if is_filler(e))
-            filler_str = f"  [{filler_count} filler]" if filler_count else ""
             log(f"   {label_s:15s}  {len(eps):3d} episodes  "
-                f"(ep {min(nums)}-{max(nums)}){filler_str}")
+                f"(ep {min(nums)}-{max(nums)})")
         log(f'\nUse:  python season2mpv.py "{media_name}" --season <N>      (or --season all)')
         return
 
     # choose the working set of episodes
-    use_watch_order = args.watch_order
     if season_arg == "all":
-        selected = sorted(videos, key=watch_order_key if use_watch_order else ep_key)
+        selected = sorted(videos, key=ep_key)
         season_label = "ALL"
     else:
         if season_arg is None:
@@ -626,7 +568,7 @@ def main():
             if season not in seasons:
                 avail = ", ".join(f"S{s}" for s in sorted(seasons))
                 raise SystemExit(f"Season {season} not found for {media_name}. Available: {avail}")
-        selected = sorted(seasons[season], key=watch_order_key if use_watch_order else ep_key)
+        selected = sorted(seasons[season], key=ep_key)
         season_label = "all" if season == 0 else str(season)
 
     # filters
@@ -637,14 +579,6 @@ def main():
         selected = [v for v in selected if ep_key(v)[1] in keep]
     elif args.start is not None:
         selected = [v for v in selected if ep_key(v)[1] >= args.start]
-
-    # --no-filler: skip filler/recap episodes
-    if args.no_filler:
-        before = len(selected)
-        selected = [v for v in selected if not is_filler(v)]
-        skipped = before - len(selected)
-        if skipped:
-            log(f"   ⏭️  Skipped {skipped} filler/recap episode(s) (--no-filler)")
 
     selected = [v for v in selected if v.get("id")]
     if not selected:

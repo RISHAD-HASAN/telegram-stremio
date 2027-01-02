@@ -12,7 +12,10 @@
 
 - Searching for series is almost twice as fast.
 - The server starts with every version of Pyrofork, and the package versions that were tested are listed in `constraints.txt`.
-- About 2,500 lines that nothing used are gone, with two offline tools that could not run: `diagnose_library.py` and `repair_library.py`.
+- The README explains how to host the server on a VPS and share it with friends.
+- More than 6,000 lines that nothing used are gone, with offline tools that could not run, or only looked: `diagnose_library.py`,
+  `repair_library.py`, `indexer.py` and `audit_filename_report.py`. `season2mpv.py` lost `--no-filler` and `--watch-order`, which
+  did nothing: the server has no such data.
 
 **Fixed**
 

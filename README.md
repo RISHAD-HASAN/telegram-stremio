@@ -19,20 +19,22 @@
 
 ---
 
-This server runs on your own PC. It reads the names of the files in your Telegram channels, finds their titles and posters, and
-gives Stremio or Nuvio one add-on with everything in it. Videos stream straight from Telegram, without downloading them first.
+Host this server on a VPS or your own PC. It reads the names of the files in your Telegram channels, finds their titles and
+posters, and gives Stremio or Nuvio one add-on with everything in it. Videos stream straight from Telegram, without downloading
+them first.
 
-It is made for one person: one owner, one library, one add-on link.
+You run it once, and your friends use the same library: they install one add-on link in Nuvio or Stremio, without an account or
+a server of their own.
 
 > [!NOTE]
 > The server comes without any films or series. It shows what is in the channels that you add. Use it only for files that you
-> may watch.
+> may watch and share.
 
 ## Features
 
 - **A real library.** File names become films, series and anime with posters, seasons, episodes and specials.
 - **One add-on.** Catalogs, search, streams and subtitles for Stremio, Nuvio and other players that take Stremio add-ons.
-- **Good with anime.** Titles and episode numbers are checked with Kitsu, AniList, TVDB, TMDB and Cinemeta.
+- **Good with anime.** Titles and episode numbers are checked with Kitsu, TVDB, TMDB and Cinemeta.
 - **Split files.** A film in several parts is one stream that plays as one video, and you can jump anywhere in it.
 - **A web page for everything.** Correct a title, scan channels, find second copies and dead links, make a backup.
 - **Your own style.** Name the streams with AIOStreams templates, and choose where posters come from.
@@ -79,7 +81,7 @@ cp sample_config.env config.env
 
 | | Login mode | Bot mode |
 |---|---|---|
-| **Good for** | Starting quickly | Big libraries, and files that arrive all day |
+| **Good for** | Starting quickly, for yourself | A VPS, friends, big libraries, and files that arrive all day |
 | **Needs** | Your Telegram account | A bot that is an admin of your channels, and two MongoDB databases |
 | **New files are added** | At every start, or when you scan | As they arrive |
 | **Fill in `config.env`** | `API_ID`, `API_HASH`, `LOGIN_MODE=true` | `API_ID`, `API_HASH`, `BOT_TOKEN`, `DATABASE`, `OWNER_ID` |
@@ -100,6 +102,56 @@ On Windows, double-click `start.bat`. On Linux and macOS:
 
 Open <http://127.0.0.1:8000> and log in. In login mode the page then asks for your phone number and Telegram's code. Add your
 channels under **Settings**, and copy the add-on link on the **Tools** page into Stremio or Nuvio.
+
+## Host it on a VPS and share it
+
+These steps are for Linux, with the server in `/opt/telegram-stremio` and a domain that points to the VPS. Bot mode suits this
+best: your own Telegram account stays out of it, and more bots can share the work.
+
+1. Set your own `ADMIN_PASSWORD` in `config.env` before the first start: anyone will be able to open the login page. Later you
+   can change it only in Settings.
+2. Let the server start by itself. Save this as `/etc/systemd/system/telegram-stremio.service`, with the Linux user that owns
+   the folder:
+
+   ```ini
+   [Unit]
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   User=your-user
+   WorkingDirectory=/opt/telegram-stremio
+   ExecStart=/opt/telegram-stremio/.venv/bin/python -m Backend
+   Restart=on-failure
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   ```bash
+   sudo systemctl enable --now telegram-stremio
+   ```
+
+3. Give it HTTPS, which Stremio asks for. With [Caddy](https://caddyserver.com), `/etc/caddy/Caddyfile` needs only this, with your
+   own domain:
+
+   ```text
+   films.example.com {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ```
+
+   Leave `HOST` out of `config.env`, so that the server can only be reached through Caddy.
+
+4. Open your domain, log in, and enter `https://films.example.com` as the **Base URL** in Settings.
+5. Send your friends the add-on link from the **Tools** page.
+
+   - **Nuvio:** Settings > Add-ons > Add Add-on, and paste the link.
+   - **Stremio:** paste the link into the search field of the add-ons page.
+
+Everyone has the same link, so you cannot shut out only one person: a new session secret in Settings ends the link for all. Every
+video also passes through your VPS, so look at how much traffic it may use.
 
 ## Questions
 
@@ -187,7 +239,7 @@ and `NO_COLOR=1` turns colours off.
 | `Backend/pyrofork` | The connection to Telegram, and the bot's commands |
 | `Backend/helper` | Scanning, reading names, finding titles, the library, split files |
 | `Backend/fastapi` | The add-on, the streams and the web page |
-| `tools` | Programs that check names and the library without changing it |
+| `tools` | Shows how a file name is read |
 | `tests` | The tests; they need no Telegram account |
 
 Help is welcome: start with [CONTRIBUTING.md](CONTRIBUTING.md).

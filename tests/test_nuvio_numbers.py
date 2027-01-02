@@ -70,14 +70,6 @@ def test_a_show_that_is_not_on_nuvios_page(monkeypatch):
     assert ask(monkeypatch, Library(tt1=TWO_SEASONS), [], 2, 1) == ("tt1", 2, 1)
 
 
-def test_what_the_page_does_not_list(monkeypatch):
-    library = Library(tt1=show((0, 1, "Special", 5), (1, 1, "One", 0), (1, 2, "Two", 1), (2, 1, "Three", 60), (3, 1, "New", 300)))
-    ask(monkeypatch, library, ONE_SEASON, 1, 1)  # sets the pages
-    numbers = {(0, 1), (1, 1), (1, 2), (2, 1), (3, 1)}
-    # Season 2 is episode 3 of the page, so it is there already
-    assert asyncio.run(page_numbers.not_on_page(library, "tt1", numbers)) == {(0, 1), (3, 1)}
-
-
 def entry(season, episode, title, week, name=""):
     return {"imdb_id": "tt1", "season": season, "episode": episode, "title": title, "released": aired(week), "name": name}
 

@@ -90,13 +90,3 @@ def build_userbot(session_string: str):
     client_failures[USERBOT_CLIENT_INDEX] = 0
     client_avg_mbps[USERBOT_CLIENT_INDEX] = 0.0
     return Userbot
-
-
-# Per-client workload map ({botN: load}), busiest first; {} when idle
-def work_loads_summary() -> dict:
-    if not work_loads:
-        return {}
-    return {
-        f"bot{c + 1}": load
-        for c, (_, load) in enumerate(sorted(work_loads.items(), key=lambda x: x[1], reverse=True))
-    }

@@ -67,8 +67,6 @@ def forget_lookups() -> None:
         cache.clear()
 
 
-_APOSTROPHE_RE = re.compile(r"['\u2018\u2019`\u00B4]")
-_SYMBOL_STRIP_RE = re.compile(r"[&.\-:]+")
 _HTML_RE = re.compile(r"<[^>]+>")
 
 

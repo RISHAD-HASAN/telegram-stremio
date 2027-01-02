@@ -310,11 +310,10 @@ def test_the_other_searches_stay_on_imdb(monkeypatch):
     asked = catalogs(monkeypatch, imdb=[entry("The Odyssey", 2026)])
 
     async def go():
-        assert (await cinemeta.search_title("The Odyssey", "movie"))["id"] == "tt1"
-        assert await cinemeta.search_title_multi("The Odyssey", "movie")
+        assert (await cinemeta.search_title_multi("The Odyssey", "movie"))[0]["id"] == "tt1"
 
     asyncio.run(go())
-    assert asked == ["imdb", "imdb"]
+    assert asked == ["imdb"]
 
 
 # A split part that was uploaded again

@@ -846,9 +846,6 @@ _QUALITY_TOKEN_RE = re.compile(
 # Bracketed release-group tags: [Judas], [SubsPlease], etc.
 _RELEASE_GROUP_RE = re.compile(r"\[[^\]]{1,40}\]")
 # Trailing absolute ep after title: "One Piece - 1172" / "One Piece 1172"
-_TITLE_ABS_EP_RE = re.compile(
-    r"(?i)^(?P<title>.+?)\s*[-–—]?\s*0*(?P<ep>\d{2,4})\s*$"
-)
 _YEAR_RE = re.compile(r"(?:^|[\s._\-(])((?:19|20)\d{2})(?=[\s._\-)]|$)")
 # Numbered title units where leading number is part of show name (e.g. "5 Centimeters per Second", "100 Meters", "91 Days", "3-gatsu no Lion")
 _TITLE_UNITS_RE = re.compile(

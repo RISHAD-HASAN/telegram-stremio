@@ -13,7 +13,6 @@ _GENERAL_PART_RE = re.compile(
 )
 _EXT_SEARCH_RE = re.compile(rf'(?i)\.({_ALL_EXTS})(?:\.0*\d{{1,4}})?$')
 _NORMALIZE_RE = re.compile(r'[\.\-_ ]+')
-_ARCHIVE_SET = {'zip'}
 
 
 # "Part N" closing an episode title ("S00E02 The Marked Hunt Part 1") is a

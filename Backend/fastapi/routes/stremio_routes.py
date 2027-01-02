@@ -17,7 +17,7 @@ from Backend.helper.edl import prepare
 from Backend.helper.personal import addon_token, addon_url, resolve_token
 from Backend.helper.fanart import fanart_artwork
 from Backend.helper.metadata.providers.cinemeta import get_detail
-from Backend.helper.metadata.page_numbers import library_number, not_on_page
+from Backend.helper.metadata.page_numbers import library_number
 from Backend.helper.metadata import resolve_cover_url, COMBINED_SEASON, COMBINED_EPISODE_BASE, tmdb_api_key, get_tmdb_client, format_tmdb_image
 from Backend.helper.split_files import parse_combined_episodes, combined_name_key
 from Backend.helper.settings_manager import SettingsManager
@@ -1392,21 +1392,7 @@ async def get_meta(token: str, media_type: str, id: str, token_data: dict = Depe
     return {"meta": meta_obj}
 
 
-# Nuvio Telegram: the episodes that the page in Nuvio does not list (specials, missing seasons), for Nuvio to add
-@router.get("/{token}/unlisted/series/{id}.json")
-async def get_unlisted(token: str, id: str, token_data: dict = Depends(resolve_token)):
-    if not await db.get_media_details(imdb_id=id):  # get_meta answers with an outside page then
-        return {"meta": {}}
-    meta = (await get_meta(token, "series", id, token_data))["meta"]
-    videos = meta.get("videos") or []
-    try:
-        numbers = await not_on_page(db, id, {(v["season"], v["episode"]) for v in videos})
-    except ConnectionError as e:
-        raise HTTPException(503, str(e)) from e
-    return {"meta": {**meta, "videos": [v for v in videos if (v["season"], v["episode"]) in numbers]}}
-
-
-# Nuvio Telegram: the number a file has in the library, for an episode number of the page in Nuvio.
+# The number a file has in the library, for an episode number of the page in Nuvio.
 # shortcut: Cinemeta before the Nuvio Catalog in Nuvio's add-on list gives the few numbers that both
 # pages use for different episodes ("Bleach" S02E01) the wrong file, ask Nuvio for its order when that happens.
 async def _file_number(imdb_id, season, episode) -> tuple:
@@ -1532,14 +1518,12 @@ async def get_streams(
                 name_key = combined_name_key(filename) if combined else ""
 
                 can_join = len(quality.get("parts") or []) > 1 and not str(quality.get("group_key", "")).endswith(".zip")
-                # Its own player joins the parts of every file, so the app needs no second link and no word about parts
-                in_app = can_join and bool(Telegram.APP_KEY)
-                is_split = bool(quality.get("group_key")) and not in_app
+                is_split = bool(quality.get("group_key"))
 
                 stream_name, stream_title = format_stream_details(filename, quality_str, size, is_split=is_split)
 
                 sort_name = stream_name
-                original_url = f"{SettingsManager.current().base_url}/{'edl' if in_app else 'dl'}/{token}/{quality.get('id')}/video.mkv"
+                original_url = f"{SettingsManager.current().base_url}/dl/{token}/{quality.get('id')}/video.mkv"
 
                 # The loop variables are bound explicitly: without it every
                 # closure would read the last file of the loop (ruff B023).
@@ -1564,7 +1548,7 @@ async def get_streams(
 
                 add("", original_url)
 
-                if can_join and not in_app:
+                if can_join:
                     # one seamless timeline over the parts (libmpv players); +1 sorts it first
                     streams.append({"name": f"{stream_name} (Continuous)", "title": stream_title, "url": f"{SettingsManager.current().base_url}/edl/{token}/{quality.get('id')}/video.mkv", "size_bytes": size_bytes + 1, "episode_start": episode_start, "name_key": name_key, "sort_name": sort_name, "behaviorHints": _stream_hints(_binge_group(quality_str, "continuous"), filename)})
     if not streams:

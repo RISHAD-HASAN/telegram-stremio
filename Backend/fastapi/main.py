@@ -1,9 +1,8 @@
 import asyncio
-import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Body, Depends, FastAPI, Form, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,12 +10,8 @@ from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
 from Backend import __version__, db
-from Backend.config import Telegram
 from Backend.helper.exceptions import FileNotFound
 from Backend.helper.link_checker import DeadLinkChecker
-from Backend.helper.metadata.same_anime import mal_video_ids, same_anime
-from Backend.helper.personal import addon_url
-from Backend.helper.settings_manager import SettingsManager
 from Backend.fastapi.themes import get_theme, theme_key
 from Backend.fastapi.routes.api_routes import (
     apply_media_rescan_api,
@@ -60,11 +55,9 @@ from Backend.fastapi.routes.api_routes import (
     list_media_api,
     manual_add_media_api,
     resolve_manual_metadata_api,
-    purge_channel_api,
     purge_dead_links_api,
     purge_duplicates_api,
     resolve_telegram_api,
-    resolve_subtitle_api,
     list_subtitle_languages_api,
     list_subtitles_api,
     add_subtitles_api,
@@ -78,8 +71,6 @@ from Backend.fastapi.routes.api_routes import (
     start_duplicate_check_api,
     start_scan_api,
     reset_scan_api,
-    generate_batch_captions_api,
-    search_anilist_api,
     update_media_api,
     update_settings_api,
 )
@@ -94,11 +85,9 @@ from Backend.fastapi.routes.template_routes import (
     logout,
     media_management_page,
     settings_page,
-    set_theme,
     tools_page,
 )
 from Backend.fastapi.security.credentials import require_auth
-from Backend.pyrofork.bot import work_loads_summary
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
@@ -202,10 +191,6 @@ async def login_post_route(request: Request, username: str = Form(...), password
 async def logout_route(request: Request):
     return await logout(request)
 
-@app.post("/set-theme")
-async def set_theme_route(request: Request, theme: str = Form(None)):
-    return await set_theme(request, theme)
-
 @app.get("/manifest.webmanifest")
 async def pwa_manifest(request: Request):
     theme = get_theme(theme_key(request))
@@ -272,32 +257,6 @@ async def service_worker():
 async def public_status():
     return {"status": "ok", "version": __version__}
 
-@app.get("/open/{app_name}/{media_type}/{content_id}", response_class=HTMLResponse)
-async def open_in_app(app_name: str, media_type: str, content_id: str):
-    # The id ends up inside the page, so only the characters of a catalog id are let through
-    if not re.fullmatch(r"[A-Za-z0-9:_.\-]{1,80}", content_id):
-        raise HTTPException(status_code=404, detail="Unknown title")
-    stremio_type = "series" if media_type in ("series", "tv") else "movie"
-    web = f"https://web.stremio.com/#/detail/{stremio_type}/{content_id}/{content_id}"
-    schemes = {
-        "nuvio": f"nuvio://meta?type={stremio_type}&id={content_id}",
-        "stremio": f"stremio:///detail/{stremio_type}/{content_id}",
-    }
-    scheme = schemes.get(app_name, schemes["stremio"])
-    label = "Nuvio" if app_name == "nuvio" else "Stremio"
-    html = f"""<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Opening {label}…</title>
-<style>body{{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;text-align:center}}a{{color:#60a5fa}}.b{{display:inline-block;margin-top:16px;padding:12px 22px;background:#3b82f6;color:#fff;border-radius:12px;text-decoration:none;font-weight:700}}</style>
-</head><body><div><h2>Opening in {label}…</h2>
-<p>If nothing happens, use the buttons below.</p>
-<a class="b" href="{scheme}">Open {label}</a><br>
-<a class="b" style="background:#334155" href="{web}">Open Stremio Web</a></div>
-<script>setTimeout(function(){{window.location.href="{scheme}";}},200);</script>
-</body></html>"""
-    return HTMLResponse(html)
-
-
 # Protected routes (authentication required)
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request, _: bool = Depends(require_auth)):
@@ -349,8 +308,6 @@ async def delete_tv_season(tmdb_id: int, db_index: int, season: int, _: bool = D
     return await delete_tv_season_api(tmdb_id, db_index, season)
 
 @app.get("/api/media/playlist/export.m3u8")
-@app.get("/api/media/playlist/m3u")
-@app.get("/media/playlist/m3u")
 async def export_media_m3u_playlist(
     tmdb_id: int | str,
     db_index: int = Query(1),
@@ -363,22 +320,6 @@ async def export_media_m3u_playlist(
 ):
     return await export_m3u_playlist_api(tmdb_id, db_index, media_type, season, episode, quality_id, token)
 
-
-@app.post("/api/admin/tools/caption-helper")
-async def generate_batch_captions_endpoint(payload: dict, _: bool = Depends(require_auth)):
-    return await generate_batch_captions_api(payload)
-
-@app.get("/api/media/anime/anilist/search")
-async def search_anilist_endpoint(query: str, year: int | None = Query(None), _: bool = Depends(require_auth)):
-    return await search_anilist_api(query, year)
-
-
-@app.get("/api/system/workloads")
-async def get_workloads(_: bool = Depends(require_auth)):
-    try:
-        return {"loads": work_loads_summary()}
-    except Exception:
-        return {"loads": {}}
 
 @app.get("/api/system/stats")
 async def get_system_stats(_: bool = Depends(require_auth)):
@@ -459,10 +400,6 @@ async def subtitle_languages(_: bool = Depends(require_auth)):
 async def list_subtitles(media_type: str, tmdb_id: int, db_index: int, _: bool = Depends(require_auth)):
     return await list_subtitles_api(media_type, tmdb_id, db_index)
 
-@app.post("/api/media/subtitles/resolve")
-async def resolve_subtitle(payload: dict, _: bool = Depends(require_auth)):
-    return await resolve_subtitle_api(payload)
-
 @app.post("/api/media/subtitles/add")
 async def add_subtitles(payload: dict, _: bool = Depends(require_auth)):
     return await add_subtitles_api(payload)
@@ -496,24 +433,6 @@ async def formatter_preview(payload: dict, _: bool = Depends(require_auth)):
                            meta={"queryType": "movie", "type": "movie"})
     return {"name": render(tpl["name"], pv), "description": render(tpl["description"], pv)}
 
-
-# The Nuvio app installs this add-on by itself
-@app.get("/api/admin/addon-url")
-async def own_addon_url(_: bool = Depends(require_auth)):
-    return {"url": addon_url(SettingsManager.current().base_url)}
-
-# The Nuvio app reports watched anime to trackers that only know MyAnimeList ids
-@app.post("/api/admin/mal-ids")
-async def mal_ids(video_ids: list[str] = Body(...), _: bool = Depends(require_auth)):
-    return await mal_video_ids(video_ids)
-
-# The Nuvio app shows an anime as watched in every catalog, whatever id each one uses
-@app.post("/api/admin/same-anime")
-async def same_anime_ids(ids: list[str] = Body(...), _: bool = Depends(require_auth)):
-    try:
-        return await same_anime(ids)
-    except ConnectionError as e:
-        raise HTTPException(503, str(e)) from e
 
 # Telegram user session login (replaces manual USER_SESSION_STRING)
 @app.get("/api/admin/settings/session")
@@ -601,10 +520,6 @@ async def admin_tools(request: Request, _: bool = Depends(require_auth)):
 async def tools_channels(_: bool = Depends(require_auth)):
     return await get_tools_channels_api()
 
-@app.post("/api/admin/tools/channels/purge")
-async def tools_purge_channel(payload: dict, _: bool = Depends(require_auth)):
-    return await purge_channel_api(payload)
-
 @app.get("/api/admin/tools/bot-admin/scan")
 async def tools_bot_admin_scan(_: bool = Depends(require_auth)):
     return await bot_admin_scan_api()
@@ -681,11 +596,6 @@ async def tools_duplicates_status(_: bool = Depends(require_auth)):
 @app.post("/api/admin/tools/duplicates/purge")
 async def tools_duplicates_purge(payload: dict | None = None, _: bool = Depends(require_auth)):
     return await purge_duplicates_api(payload)
-
-
-# The Nuvio app has these settings in its own window, so the web pages do not exist there
-if Telegram.APP_KEY:
-    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "response_class", None) is not HTMLResponse]
 
 
 # The Telegram post behind a link was deleted or holds no media

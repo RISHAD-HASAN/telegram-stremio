@@ -15,8 +15,7 @@ from Backend.helper.encrypt import decode_string, encode_string
 from Backend.helper.personal import addon_token
 from Backend.logger import LOGGER
 
-# The Nuvio app brings its own; elsewhere it comes from PATH
-FFPROBE = shutil.which("ffprobe", path=getattr(sys, "_MEIPASS", None))
+FFPROBE = shutil.which("ffprobe")
 SKIP_SECONDS = 10  # how long a resumed film has a gap before its start
 SEARCH_DELAY = 60  # seconds before a search with ffprobe: the start of playback gets the connection for itself
 

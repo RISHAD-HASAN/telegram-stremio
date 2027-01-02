@@ -825,40 +825,6 @@ async function startScan(mode) {
     }
 }
 
-function parseTgInput(val) {
-    if (!val) return null;
-    val = String(val).trim();
-    if (/^\d+$/.test(val)) return parseInt(val, 10);
-    const clean = val.split(/[?#]/)[0].replace(/\/+$/, '');
-    const parts = clean.split('/').filter(p => /^\d+$/.test(p));
-    if (parts.length > 0) {
-        return parseInt(parts[parts.length - 1], 10);
-    }
-    const digits = val.match(/\d+/g);
-    return digits ? parseInt(digits[digits.length - 1], 10) : null;
-}
-
-function extractTgChannelFromUrl(url) {
-    if (!url) return null;
-    const m = String(url).match(/t\.me\/c\/(\d+)/);
-    if (m) return m[1];
-    return null;
-}
-
-function autoSelectChannelIfPresent(selectId, url) {
-    const ch = extractTgChannelFromUrl(url);
-    if (!ch) return;
-    const select = document.getElementById(selectId);
-    if (!select) return;
-    for (const opt of select.options) {
-        if (opt.value.includes(ch) || ch.includes(opt.value.replace('-100', ''))) {
-            select.value = opt.value;
-            break;
-        }
-    }
-}
-
-
 function confirmRescan() {
     const channels = getSelectedChannels();
     if (!channels.length) {

@@ -19,26 +19,6 @@ from Backend.pyrofork import bot
 
 # ---- admin API -------------------------------------------------------------
 
-def test_details_of_an_unknown_title_are_a_404(monkeypatch):
-    async def nothing(*args):
-        return None
-
-    monkeypatch.setattr(api_routes.db, "get_document", nothing)
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(api_routes.get_media_details_api(123, 1, "movie"))
-    assert error.value.status_code == 404
-
-
-def test_a_database_error_in_the_details_is_still_a_500(monkeypatch):
-    async def broken(*args):
-        raise RuntimeError("down")
-
-    monkeypatch.setattr(api_routes.db, "get_document", broken)
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(api_routes.get_media_details_api(123, 1, "movie"))
-    assert error.value.status_code == 500
-
-
 def test_the_speed_test_reuses_the_streamer_of_the_client(monkeypatch):
     made = []
 

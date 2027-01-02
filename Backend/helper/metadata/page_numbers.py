@@ -177,17 +177,3 @@ async def library_number(db, imdb_id: str, season: int, episode: int) -> Optiona
         return asked
     found = _matched(imdb_id, page, files, await cinemeta.regular_episodes(imdb_id))[position]
     return (found["imdb_id"], found["season"], found["episode"]) if found else None
-
-
-async def not_on_page(db, imdb_id: str, numbers: set) -> set:
-    """Those of the library's (season, episode) numbers that no episode of the page leads to, such as specials."""
-    page = await _nuvio_page(imdb_id)
-    missing = numbers - {(v["season"], v["episode"]) for v in page}
-    if not page:
-        return missing
-    files = await _library_files(db, imdb_id)
-    imdb_page = await cinemeta.regular_episodes(imdb_id)
-    for found in _matched(imdb_id, page, files, imdb_page):
-        if found and found["imdb_id"] == imdb_id:
-            missing.discard((found["season"], found["episode"]))
-    return missing

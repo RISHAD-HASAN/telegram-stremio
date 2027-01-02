@@ -1,10 +1,7 @@
 import asyncio
 import logging
-import os
 import secrets
-import signal
 import sys
-import threading
 from traceback import format_exc
 
 from pyrogram import idle
@@ -174,17 +171,7 @@ async def stop_services():
         LOGGER.error("Error during shutdown:\n" + format_exc())
 
 
-# The Nuvio app holds this program's input open; it closes when the app ends, even after a crash
-def _stop_with_app() -> None:
-    # Not sys.stdin.read(): Python crashes when it ends while another thread waits in that
-    while os.read(sys.stdin.fileno(), 1):
-        pass
-    signal.raise_signal(signal.SIGINT)
-
-
 if __name__ == '__main__':
-    if Telegram.APP_KEY:
-        threading.Thread(target=_stop_with_app, daemon=True).start()
     problems = config_problems()
     if problems:
         LOGGER.error("The configuration is incomplete:\n" + "\n".join(f"  - {p}" for p in problems))

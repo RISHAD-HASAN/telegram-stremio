@@ -87,11 +87,6 @@ def extract_first_year(year_string) -> int:
     return year_from_str(year_string)
 
 
-async def search_title(query: str, type: str) -> Optional[Dict[str, Any]]:
-    results = await search_title_multi(query=query, type=type, limit=1)
-    return results[0] if results else None
-
-
 async def search_title_multi(query: str, type: str, limit: int = 8, catalog: str = "imdb") -> List[Dict[str, Any]]:
     cleaned = _clean_search_query(query)
     normalized = ".".join(cleaned.strip().lower().split())
@@ -147,12 +142,6 @@ async def _meta_cached(imdb_id: str) -> Dict[str, Any]:
         return (data or {}).get("meta") or {}
 
     return await cached_call(IMDB_CACHE, f"cinemeta_meta::{imdb_id}", "cinemeta_meta", _produce)
-
-
-async def series_ids(imdb_id: str) -> tuple:
-    """(TVDB id, TMDB id) of a series."""
-    meta = await _meta_cached(imdb_id)
-    return meta.get("tvdb_id"), meta.get("moviedb_id")
 
 
 async def get_season(imdb_id: str, season_id, episode_id) -> Dict[str, Any]:

@@ -1,9 +1,7 @@
-import hmac
 
 from fastapi import HTTPException, Request
 from starlette.status import HTTP_401_UNAUTHORIZED
 
-from Backend.config import Telegram
 from Backend.helper.bounded import BoundedDict
 from Backend.helper.passwords import verify_password
 from Backend.helper.settings_manager import SettingsManager
@@ -20,9 +18,6 @@ _revoked_sids = BoundedDict(1000)
 
 
 def is_authenticated(request: Request) -> bool:
-    key = request.headers.get("x-app-key", "")
-    if Telegram.APP_KEY and hmac.compare_digest(key.encode(), Telegram.APP_KEY.encode()):
-        return True
     if not request.session.get("authenticated"):
         return False
     if request.session.get("sid") in _revoked_sids:

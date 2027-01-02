@@ -238,23 +238,6 @@ async def update_media_api(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-async def get_media_details_api(
-    tmdb_id: str | int,
-    db_index: int,
-    media_type: str = Query(pattern="^(movie|tv)$")
-):
-    tmdb_id = _require_tmdb_id(tmdb_id)
-    try:
-        result = await db.get_document(media_type, tmdb_id, db_index)
-        if result:
-            return result
-        else:
-            raise HTTPException(status_code=404, detail="Media not found")
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
 async def delete_movie_quality_api(tmdb_id: str | int, db_index: int, id: str):
     tmdb_id = _require_tmdb_id(tmdb_id)
     try:
@@ -556,21 +539,6 @@ async def resolve_telegram_api(payload: dict) -> dict:
             url=payload.get("url"),
             chat_id=payload.get("chat_id"),
             msg_id=payload.get("msg_id"),
-        ))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Could not read that message: {exc}")
-    return {"status": "success", "data": data}
-
-
-async def resolve_subtitle_api(payload: dict) -> dict:
-    if not _telegram_client_pool():
-        raise HTTPException(status_code=503, detail="No Telegram client is connected yet.")
-    try:
-        data = await _resolve_with_pool(lambda c: resolve_subtitle_message(
-            c, url=payload.get("url"),
-            chat_id=payload.get("chat_id"), msg_id=payload.get("msg_id"),
         ))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1484,16 +1452,6 @@ async def reset_scan_api(payload: Optional[dict] = None) -> dict:
     return {"status": "success", **result}
 
 
-# Take the files of a channel that was removed in the settings out of the library
-async def purge_channel_api(payload: dict) -> dict:
-    channel = str(payload.get("channel") or "")
-    if not re.fullmatch(r"-100\d+", channel):
-        raise HTTPException(status_code=400, detail="'channel' must be a channel ID in -100xxxxxxxxxx format.")
-    if channel in SettingsManager.current().auth_channels:
-        raise HTTPException(status_code=409, detail="Remove the channel in the settings first.")
-    return {"status": "success", "purged": await scan_manager.remove_channel(channel)}
-
-
 async def scan_status_api() -> dict:
     return {"status": "success", "data": scan_manager.get_status()}
 
@@ -2285,41 +2243,3 @@ async def export_m3u_playlist_api(
             lines.extend(await playlist_stream_lines(stream, token, base_url, sub_entries, describe))
 
     return playlist_response(lines, filename_out)
-
-
-# Nyaa / Torrent Bulk Caption & Tagging Assistant
-async def generate_batch_captions_api(payload: dict) -> dict:
-    from Backend.helper.caption_helper import generate_batch_captions
-
-    title = payload.get("title") or ""
-    tmdb_id = payload.get("tmdb_id")
-    imdb_id = payload.get("imdb_id")
-    media_type = payload.get("media_type") or "tv"
-    season = int(payload.get("season") if payload.get("season") is not None else 1)
-    filenames = payload.get("filenames")
-    start_ep = payload.get("start_ep")
-    end_ep = payload.get("end_ep")
-    quality_override = payload.get("quality")
-    format_style = payload.get("format_style") or "tmdb_tag"
-
-    result = generate_batch_captions(
-        title=title,
-        tmdb_id=tmdb_id,
-        imdb_id=imdb_id,
-        media_type=media_type,
-        season=season,
-        filenames=filenames,
-        start_ep=start_ep,
-        end_ep=end_ep,
-        quality_override=quality_override,
-        format_style=format_style,
-    )
-    return {"status": "success", "data": result}
-
-
-# AniList / MyAnimeList Auto-Scoring & Sync
-async def search_anilist_api(query: str, year: Optional[int] = None) -> dict:
-    from Backend.helper.metadata.providers.anilist import search_anilist
-
-    results = await search_anilist(query=query, year=year)
-    return {"status": "success", "results": results, "count": len(results)}

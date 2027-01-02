@@ -26,9 +26,6 @@ class Telegram:
     # because a DATABASE or BOT_TOKEN can also come from Windows' own variables.
     LOGIN_MODE = getenv("LOGIN_MODE", "").strip().lower() == "true"
     DATA_DIR   = getenv("DATA_DIR", "").strip() or path.join(path.dirname(path.dirname(__file__)), "data")
-    # Set by the Nuvio app that runs this server hidden: its requests carry the key
-    # instead of a panel login, and the server stops when the app does.
-    APP_KEY    = getenv("APP_KEY", "").strip()
     if LOGIN_MODE:
         DATABASE = [path.join(DATA_DIR, "tracking.db"), path.join(DATA_DIR, "library.db")]
 

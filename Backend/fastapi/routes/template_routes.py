@@ -79,14 +79,6 @@ async def logout(request: Request):
     return RedirectResponse(url="/login", status_code=302)
 
 
-# Persist the chosen theme and return to the referring page
-async def set_theme(request: Request, theme: str = Form(None)):
-    response = RedirectResponse(url=request.headers.get("referer", "/"), status_code=302)
-    if theme and theme in get_all_themes():
-        response.set_cookie("theme", theme, max_age=31536000, samesite="lax")
-    return response
-
-
 # Main dashboard: aggregate DB stats and live/recent stream telemetry
 async def dashboard_page(request: Request, _: bool = Depends(require_auth)):
     if Telegram.LOGIN_MODE and 0 not in multi_clients:

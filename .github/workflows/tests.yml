@@ -97,7 +97,7 @@ jobs:
           printf '12345\n0123456789abcdef0123456789abcdef\n\n\n\n' | script -qec "sh setup.sh" /dev/null
           curl -fsS http://127.0.0.1:8000/status
 
-  # A tag like v5.4.0 makes a release: its text is that version's part of CHANGELOG.md
+  # A tag like v5.4.0, pushed or made with a new release on GitHub, gets the two ZIPs and its part of CHANGELOG.md
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -116,7 +116,8 @@ jobs:
           zip() { git archive --prefix=telegram-stremio/ -o "telegram-stremio-$1.zip" HEAD "${@:2}"; }
           zip windows . ':!setup.sh' ':!compose.yaml'
           zip linux setup.sh sample_config.env README.md LICENSE
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Telegram Stremio $version" --notes-file notes.md \
-            telegram-stremio-windows.zip telegram-stremio-linux.zip
+          gh release view "$GITHUB_REF_NAME" > /dev/null || gh release create "$GITHUB_REF_NAME" --verify-tag --notes ""
+          gh release upload "$GITHUB_REF_NAME" telegram-stremio-windows.zip telegram-stremio-linux.zip --clobber
+          gh release edit "$GITHUB_REF_NAME" --title "Telegram Stremio $version" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

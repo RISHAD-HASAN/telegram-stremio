@@ -56,4 +56,4 @@ MANUAL_SESSION: dict = None
 RESTART_REQUESTED = False
 db = Database()
 
-__version__ = "5.3.5"
+__version__ = "5.4.0"

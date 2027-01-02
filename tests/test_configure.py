@@ -63,3 +63,11 @@ def test_start_bat_sets_everything_up_at_the_first_start(tmp_path):
     )
     assert dotenv_values(home / "config.env")["API_ID"] == "12345", done.stdout + done.stderr
     assert f"runs with {home / '.venv'}" in done.stdout
+
+    def start_again():
+        return subprocess.run([str(home / "start.bat")], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout
+
+    assert "Installing the parts" not in start_again()
+    (home / "constraints.txt").write_text("# a new version\n")
+    assert "Installing the parts" in start_again()
+    assert "Installing the parts" not in start_again()

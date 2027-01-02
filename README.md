@@ -47,7 +47,12 @@ create an app with any name. The setup asks for them, and for everything else.
 
 ### The quick way
 
-**VPS, Linux or macOS.** Run this in a terminal. It installs Docker if it is missing (on macOS, install
+| | Download | Then |
+|---|---|---|
+| **Windows** | [telegram-stremio-windows.zip](https://github.com/RISHAD-HASAN/telegram-stremio/releases/latest/download/telegram-stremio-windows.zip) | Unpack it and double-click `start.bat` |
+| **VPS, Linux, macOS** | [telegram-stremio-linux.zip](https://github.com/RISHAD-HASAN/telegram-stremio/releases/latest/download/telegram-stremio-linux.zip) | Unpack it and run `sh setup.sh`, or use the line below |
+
+**VPS, Linux or macOS.** This line needs no download. The setup installs Docker if it is missing (on macOS, install
 [Docker Desktop](https://www.docker.com/products/docker-desktop) first), downloads the
 [package](https://github.com/RISHAD-HASAN/telegram-stremio/pkgs/container/telegram-stremio), asks a few questions and starts
 the server. With a domain it also sets up HTTPS. The server starts by itself after a reboot.
@@ -58,8 +63,8 @@ sh -c "$(curl -fsSL https://raw.githubusercontent.com/RISHAD-HASAN/telegram-stre
 
 Run the same line again to update. Your settings are in `~/telegram-stremio`, and your library is kept.
 
-**Windows.** [Download the ZIP](https://github.com/RISHAD-HASAN/telegram-stremio/archive/refs/heads/master.zip), unpack it, and
-double-click `start.bat`. The first time it installs what is missing, Python included, and asks the same questions.
+**Windows.** The first start installs what is missing, Python included, and asks the same questions. To update, unpack the new ZIP
+over the old folder: your settings and library stay.
 
 Then open <http://127.0.0.1:8000>, or your domain, and log in as `admin`. In login mode the page then asks for your phone number
 and Telegram's code. Add your channels under **Settings**, and copy the add-on link on the **Tools** page into Stremio or Nuvio.

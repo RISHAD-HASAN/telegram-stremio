@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 5.4.0
 
 **Security**
 
@@ -19,7 +19,7 @@
 - Videos need far less work of the processor: the fast decryption (`PyroTgCrypto`) is now installed with the rest. Without it,
   one processor core managed about 0.5 MB/s.
 - In bot mode the server starts about 10 seconds sooner.
-- "Download ZIP" holds only what a user needs.
+- Each release has one ZIP for Windows and one for a VPS, Linux and macOS, with only what a user needs.
 - Searching for series is almost twice as fast.
 - The server starts with every version of Pyrofork, and the package versions that were tested are listed in `constraints.txt`.
 - The README explains how to host the server on a VPS and share it with friends.

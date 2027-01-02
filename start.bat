@@ -20,6 +20,13 @@ if not exist "%~dp0config.env" (
     echo.
 )
 
+REM After an update the new version may need other packages. Without internet the old ones are tried.
+if exist "%~dp0.venv\Scripts\python.exe" (
+    set "old="
+    for %%f in (requirements.txt constraints.txt) do fc /b "%%f" ".venv\%%f" >nul 2>nul || set "old=1"
+    if defined old call :Install
+)
+
 :StartServer
 REM 1. Check if virtual environment python exists
 if exist "%~dp0.venv\Scripts\python.exe" (
@@ -124,6 +131,13 @@ if not defined py (
     exit /b 1
 )
 if not exist "%~dp0.venv\Scripts\python.exe" %py% -m venv "%~dp0.venv"
+call :Install
+if errorlevel 1 exit /b 1
+"%~dp0.venv\Scripts\python.exe" configure.py
+exit /b
+
+
+:Install
 echo Installing the parts of the server. This takes a minute or two...
 REM One package does not install on Windows without this
 set PYTHONUTF8=1
@@ -133,8 +147,9 @@ if errorlevel 1 (
     exit /b 1
 )
 set "PYTHONUTF8="
-"%~dp0.venv\Scripts\python.exe" configure.py
-exit /b
+copy /y requirements.txt .venv >nul
+copy /y constraints.txt .venv >nul
+exit /b 0
 
 
 REM Sets py to a Python that the packages are made for. A Python installed just now is not in PATH yet.

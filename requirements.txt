@@ -1,4 +1,5 @@
 pyrofork
+PyroTgCrypto
 motor
 mongomock-motor
 fastapi

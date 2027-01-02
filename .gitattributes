@@ -1,0 +1,10 @@
+# "Download ZIP" holds only what a user needs
+.dockerignore export-ignore
+.gitattributes export-ignore
+.github export-ignore
+.gitignore export-ignore
+CONTRIBUTING.md export-ignore
+Dockerfile export-ignore
+docs export-ignore
+dump_tg_filenames.py export-ignore
+tests export-ignore

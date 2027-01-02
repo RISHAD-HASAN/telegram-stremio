@@ -45,6 +45,47 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install ruff pip-audit -c constraints.txt
-      - run: ruff check --select F --ignore F811 Backend tests tools season2mpv.py dump_tg_filenames.py  # F811: pytest fixtures are imported by name
+      - run: ruff check --select F --ignore F811 Backend tests tools configure.py season2mpv.py dump_tg_filenames.py  # F811: pytest fixtures are imported by name
       # CVE-2025-67720 is about the file name of a download; the server downloads only into memory
       - run: pip-audit --no-deps --disable-pip --ignore-vuln CVE-2025-67720 -r constraints.txt
+
+  # The package people install with setup.sh: every tested change of master
+  image:
+    name: Package
+    needs: [tests, packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          load: true
+          tags: ghcr.io/rishad-hasan/telegram-stremio
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: It starts and answers
+        run: |
+          printf 'API_ID=1\nAPI_HASH=0\nLOGIN_MODE=true\nADMIN_PASSWORD=only-for-this-test\n' > config.env
+          docker compose up -d
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8000/status || { docker compose logs; exit 1; }
+          docker compose down -v
+      - if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/rishad-hasan/telegram-stremio:latest
+            ghcr.io/rishad-hasan/telegram-stremio:${{ github.sha }}
+          cache-from: type=gha

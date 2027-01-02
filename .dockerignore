@@ -1,0 +1,9 @@
+# Nothing goes into the package but this
+*
+!Backend
+!LICENSE
+!configure.py
+!requirements.txt
+!constraints.txt
+**/__pycache__
+**/.episode_maps_cache

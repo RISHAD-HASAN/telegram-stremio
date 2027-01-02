@@ -23,7 +23,7 @@ Never post your API hash, login code, bot token, database address, phone number 
    ```
 
    ```bash
-   .venv/bin/ruff check --select F --ignore F811 Backend tests tools season2mpv.py dump_tg_filenames.py
+   .venv/bin/ruff check --select F --ignore F811 Backend tests tools configure.py season2mpv.py dump_tg_filenames.py
    ```
 
 4. Open a pull request. One topic per pull request, and say what a user notices.

@@ -1,0 +1,31 @@
+services:
+  telegram-stremio:
+    image: ghcr.io/rishad-hasan/telegram-stremio
+    env_file: config.env  # put a value that has a $ in single quotes
+    ports:
+      - "127.0.0.1:8000:8000"  # for other devices at home: "8000:8000"
+    volumes:
+      - data:/data
+    stop_grace_period: 30s  # enough to close Telegram and the library cleanly
+    restart: unless-stopped
+
+  # HTTPS for your own domain. On when .env has COMPOSE_PROFILES=https and DOMAIN=films.example.com
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    # encode makes the pages four times smaller; it leaves videos alone
+    command: >-
+      sh -c 'printf "%s {\n encode\n reverse_proxy telegram-stremio:8000\n}\n" "$$DOMAIN" > /etc/caddy/Caddyfile
+      && exec caddy run --config /etc/caddy/Caddyfile'
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+    restart: unless-stopped
+
+volumes:
+  data:
+  caddy:

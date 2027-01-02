@@ -226,7 +226,7 @@ def _start_bots_from_source(stored_session, log):
     env = {
         "StreamBot": main_bot, "botmod": bot, "_activate": session_auth._activate,
         "get_active_session_string": session, "initialize_clients": nothing,
-        "setup_bot_commands": nothing, "asyncio": SimpleNamespace(sleep=nothing),
+        "setup_bot_commands": nothing, "asyncio": SimpleNamespace(gather=nothing),
         "LOGGER": SimpleNamespace(info=log.append, warning=log.append, error=log.append),
     }
     exec(compile(ast.Module([function], []), str(path), "exec"), env)

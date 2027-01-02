@@ -42,28 +42,47 @@ a server of their own.
 
 ## Set up
 
-You need [Python](https://www.python.org/downloads/) 3.11 or newer, and an API ID and API hash: log in at
-[my.telegram.org](https://my.telegram.org), choose **API development tools**, and create an app with any name.
+You need an API ID and API hash: log in at [my.telegram.org](https://my.telegram.org), choose **API development tools**, and
+create an app with any name. The setup asks for them, and for everything else.
 
-### 1. Install
+### The quick way
 
-Download this repository, open a terminal in its folder, and run these one after another.
+**VPS, Linux or macOS.** Run this in a terminal. It installs Docker if it is missing (on macOS, install
+[Docker Desktop](https://www.docker.com/products/docker-desktop) first), downloads the
+[package](https://github.com/RISHAD-HASAN/telegram-stremio/pkgs/container/telegram-stremio), asks a few questions and starts
+the server. With a domain it also sets up HTTPS. The server starts by itself after a reboot.
 
-**Windows (PowerShell)**
-
-```powershell
-python -m venv .venv
+```bash
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/RISHAD-HASAN/telegram-stremio/master/setup.sh)"
 ```
 
-```powershell
-$env:PYTHONUTF8 = 1; .venv\Scripts\pip install -r requirements.txt -c constraints.txt
-```
+Run the same line again to update. Your settings are in `~/telegram-stremio`, and your library is kept.
 
-```powershell
-copy sample_config.env config.env
-```
+**Windows.** [Download the ZIP](https://github.com/RISHAD-HASAN/telegram-stremio/archive/refs/heads/master.zip), unpack it, and
+double-click `start.bat`. The first time it installs what is missing, Python included, and asks the same questions.
 
-**Linux and macOS**
+Then open <http://127.0.0.1:8000>, or your domain, and log in as `admin`. In login mode the page then asks for your phone number
+and Telegram's code. Add your channels under **Settings**, and copy the add-on link on the **Tools** page into Stremio or Nuvio.
+
+### Login mode or bot mode?
+
+| | Login mode | Bot mode |
+|---|---|---|
+| **Good for** | Starting quickly, for yourself | A VPS, friends, big libraries, and files that arrive all day |
+| **Needs** | Your Telegram account | A bot that is an admin of your channels, and two MongoDB databases |
+| **New files are added** | At every start, or when you scan | As they arrive |
+| **Fill in `config.env`** | `API_ID`, `API_HASH`, `LOGIN_MODE=true` | `API_ID`, `API_HASH`, `BOT_TOKEN`, `DATABASE`, `OWNER_ID` |
+
+> [!IMPORTANT]
+> In bot mode, **Duplicate protection** is on from the start: it deletes the second copy of a file **from Telegram**. Turn it off
+> in Settings if you want to keep both. In login mode it is off until you turn it on.
+
+<details>
+<summary><b>Set up by hand, without Docker</b></summary>
+<br>
+
+You need [Python](https://www.python.org/downloads/) 3.11 to 3.13. Download this repository, open a terminal in its folder, and
+run these one after another:
 
 ```bash
 python3 -m venv .venv
@@ -74,78 +93,23 @@ python3 -m venv .venv
 ```
 
 ```bash
-cp sample_config.env config.env
+.venv/bin/python configure.py
 ```
-
-### 2. Choose how it runs
-
-| | Login mode | Bot mode |
-|---|---|---|
-| **Good for** | Starting quickly, for yourself | A VPS, friends, big libraries, and files that arrive all day |
-| **Needs** | Your Telegram account | A bot that is an admin of your channels, and two MongoDB databases |
-| **New files are added** | At every start, or when you scan | As they arrive |
-| **Fill in `config.env`** | `API_ID`, `API_HASH`, `LOGIN_MODE=true` | `API_ID`, `API_HASH`, `BOT_TOKEN`, `DATABASE`, `OWNER_ID` |
-
-Set your own `ADMIN_USERNAME` and `ADMIN_PASSWORD` too. They protect the web page.
-
-> [!IMPORTANT]
-> In bot mode, **Duplicate protection** is on from the start: it deletes the second copy of a file **from Telegram**. Turn it off
-> in Settings if you want to keep both. In login mode it is off until you turn it on.
-
-### 3. Start
-
-On Windows, double-click `start.bat`. On Linux and macOS:
 
 ```bash
 .venv/bin/python -m Backend
 ```
 
-Open <http://127.0.0.1:8000> and log in. In login mode the page then asks for your phone number and Telegram's code. Add your
-channels under **Settings**, and copy the add-on link on the **Tools** page into Stremio or Nuvio.
+`sample_config.env` explains every setting of `config.env`.
 
-## Host it on a VPS and share it
+</details>
 
-These steps are for Linux, with the server in `/opt/telegram-stremio` and a domain that points to the VPS. Bot mode suits this
-best: your own Telegram account stays out of it, and more bots can share the work.
+## Share it with friends
 
-1. Set your own `ADMIN_PASSWORD` in `config.env` before the first start: anyone will be able to open the login page. Later you
-   can change it only in Settings.
-2. Let the server start by itself. Save this as `/etc/systemd/system/telegram-stremio.service`, with the Linux user that owns
-   the folder:
-
-   ```ini
-   [Unit]
-   After=network-online.target
-   Wants=network-online.target
-
-   [Service]
-   User=your-user
-   WorkingDirectory=/opt/telegram-stremio
-   ExecStart=/opt/telegram-stremio/.venv/bin/python -m Backend
-   Restart=on-failure
-   RestartSec=10
-
-   [Install]
-   WantedBy=multi-user.target
-   ```
-
-   ```bash
-   sudo systemctl enable --now telegram-stremio
-   ```
-
-3. Give it HTTPS, which Stremio asks for. With [Caddy](https://caddyserver.com), `/etc/caddy/Caddyfile` needs only this, with your
-   own domain:
-
-   ```text
-   films.example.com {
-       reverse_proxy 127.0.0.1:8000
-   }
-   ```
-
-   Leave `HOST` out of `config.env`, so that the server can only be reached through Caddy.
-
-4. Open your domain, log in, and enter `https://films.example.com` as the **Base URL** in Settings.
-5. Send your friends the add-on link from the **Tools** page.
+1. Rent a VPS and point a domain to its address. [DuckDNS](https://www.duckdns.org) has free ones. Ports 80 and 443 must be open.
+2. Run the setup above on the VPS and enter the domain when it asks. Bot mode suits this best: your own Telegram account stays
+   out of it, and more bots can share the work.
+3. Open your domain, log in, and send your friends the add-on link from the **Tools** page.
 
    - **Nuvio:** Settings > Add-ons > Add Add-on, and paste the link.
    - **Stremio:** paste the link into the search field of the add-ons page.
@@ -153,14 +117,30 @@ best: your own Telegram account stays out of it, and more bots can share the wor
 Everyone has the same link, so you cannot shut out only one person: a new session secret in Settings ends the link for all. Every
 video also passes through your VPS, so look at how much traffic it may use.
 
+<details>
+<summary><b>I already have a web server on the VPS</b></summary>
+<br>
+
+Enter no domain in the setup. Let your web server pass the domain on to `127.0.0.1:8000`, and enter `https://your-domain` as the
+**Base URL** in Settings. In [Caddy](https://caddyserver.com) that is:
+
+```text
+films.example.com {
+    encode
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+</details>
+
 ## Questions
 
 <details>
 <summary><b>Can I watch on my TV or phone?</b></summary>
 <br>
 
-Yes. The server only answers its own PC until you change that: set `HOST=0.0.0.0` in `config.env`, choose your own admin
-password, and enter the PC's address as the base URL in Settings. Stremio itself may ask for an HTTPS address on other devices.
+Yes. The server only answers its own PC until you change that: set `HOST=0.0.0.0` in `config.env` (with Docker, change the port in
+`compose.yaml` to `"8000:8000"` instead), and enter the PC's address as the base URL in Settings. Stremio itself may ask for an HTTPS address on other devices.
 
 </details>
 

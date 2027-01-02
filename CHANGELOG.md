@@ -8,8 +8,18 @@
 - A file in Telegram can no longer choose that the browser shows it as a page; only video and audio types are passed on.
 - A password with special letters no longer causes an error at login.
 
+**New**
+
+- A package for Docker with only what the server needs, and `setup.sh`: one line installs, asks a few questions, sets up HTTPS
+  for a domain and starts the server. The same line updates it.
+- `start.bat` installs what is missing at the first start, Python included, and asks the same questions.
+
 **Better**
 
+- Videos need far less work of the processor: the fast decryption (`PyroTgCrypto`) is now installed with the rest. Without it,
+  one processor core managed about 0.5 MB/s.
+- In bot mode the server starts about 10 seconds sooner.
+- "Download ZIP" holds only what a user needs.
 - Searching for series is almost twice as fast.
 - The server starts with every version of Pyrofork, and the package versions that were tested are listed in `constraints.txt`.
 - The README explains how to host the server on a VPS and share it with friends.

@@ -58,7 +58,6 @@ async def _start_bots():
     await StreamBot.start()
     StreamBot.username = StreamBot.me.username
     LOGGER.info(f"Bot Client : [@{StreamBot.username}]")
-    await asyncio.sleep(1.2)
 
     stored_session = await get_active_session_string()
     if stored_session:
@@ -68,47 +67,34 @@ async def _start_bots():
         LOGGER.info(f"Userbot Client : [@{botmod.Userbot.username}]")
     else:
         LOGGER.info("Userbot not configured — running with StreamBot only.")
-    await asyncio.sleep(1.2)
 
     LOGGER.info("Initializing Multi Clients...")
     await initialize_clients()
     from Backend.fastapi.routes.stream_routes import warm_streamers
     warm_streamers()
-    await asyncio.sleep(2)
 
-    _cmd_bots = []
-    for _c in [StreamBot, *botmod.multi_clients.values()]:
-        if _c is not None and all(_c is not x for x in _cmd_bots):
-            _cmd_bots.append(_c)
-    for _c in _cmd_bots:
-        await setup_bot_commands(_c)
-    await asyncio.sleep(2)
+    bots = {id(c): c for c in [StreamBot, *botmod.multi_clients.values()] if c is not None}
+    await asyncio.gather(*(setup_bot_commands(c) for c in bots.values()))
 
 
 # Boot every subsystem then idle the bot
 async def start_services():
     global server_task
-    pause = asyncio.sleep if not Telegram.LOGIN_MODE else lambda seconds: asyncio.sleep(0)  # someone waits for the app
     try:
         LOGGER.info(f"Initializing Telegram Stremio v-{__version__}")
-        await pause(1.2)
 
         await db.connect()
-        await pause(1.2)
 
         await SettingsManager.initialize(db)
         app.add_middleware(SessionMiddleware, secret_key=SettingsManager.current().session_secret or secrets.token_hex(32))
         if verify_password("admin", SettingsManager.current().admin_password):
             LOGGER.warning("The web panel still uses the default admin password. Change it under Settings.")
-        await pause(0.5)
 
         await scan_manager.load(db)
         dbcheck_manager.bind_db(db)
         duplicate_manager.bind_db(db)
-        await pause(0.3)
 
         await db.reload_extra_databases(SettingsManager.current().extra_databases)
-        await pause(0.5)
 
         await (start_stored_login() if Telegram.LOGIN_MODE else _start_bots())
 
